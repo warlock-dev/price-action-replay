@@ -10,13 +10,14 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -30,6 +31,7 @@ import {
   Timeframe,
 } from '../types/trading';
 import { getFirebaseServices } from './config';
+import { selectNewestOrders } from './syncSafety';
 
 export interface SavedChartSummary {
   chartId: string;
@@ -51,7 +53,7 @@ export interface CloudPullResult {
   savedCharts: SavedChartSummary[];
 }
 
-function sanitizeChartId(raw: string): string {
+export function sanitizeCloudId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'default_chart';
 }
 
@@ -106,9 +108,6 @@ export async function signOutCloud(): Promise<void> {
   await signOut(svc.auth);
 }
 
-/**
- * Ensures root `/users/{uid}` profile doc exists.
- */
 export async function upsertUserProfile(user: User): Promise<void> {
   const svc = getFirebaseServices();
   if (!svc) return;
@@ -135,7 +134,7 @@ export async function pushDrawingsToCloud(
 ): Promise<void> {
   const svc = getFirebaseServices();
   if (!svc) return;
-  const chartId = sanitizeChartId(meta.id);
+  const chartId = sanitizeCloudId(meta.id);
   const capped = stripUndefined(drawings.slice(-500));
   await setDoc(doc(svc.db, 'users', uid, 'charts', chartId), {
     symbol: meta.symbol.slice(0, 60),
@@ -148,11 +147,13 @@ export async function pushDrawingsToCloud(
 }
 
 /**
- * Save account settings, active positions, pending orders, and equity curve.
+ * Save account settings AND per-dataset journal state (positions, newest 500 orders, equity curve).
  */
 export async function pushJournalStateToCloud(
   uid: string,
   payload: {
+    datasetId: string;
+    symbol: string;
     account: AccountState;
     positions: Position[];
     orders: Order[];
@@ -161,6 +162,12 @@ export async function pushJournalStateToCloud(
 ): Promise<void> {
   const svc = getFirebaseServices();
   if (!svc) return;
+
+  const safeDatasetId = sanitizeCloudId(payload.datasetId);
+  const safeSymbol = payload.symbol.slice(0, 60) || 'NIFTY50';
+  const newestOrders = selectNewestOrders(payload.orders, 500);
+  const cappedPositions = stripUndefined(payload.positions.slice(-200));
+  const cappedEquity = stripUndefined(payload.equityCurve.slice(-2000));
 
   const batch = writeBatch(svc.db);
 
@@ -178,14 +185,14 @@ export async function pushJournalStateToCloud(
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(svc.db, 'users', uid, 'journal', 'state'), {
-    positions: stripUndefined(payload.positions.slice(-200)),
-    orders: stripUndefined(payload.orders.slice(-500)),
-    updatedAt: serverTimestamp(),
-  });
-
-  batch.set(doc(svc.db, 'users', uid, 'journal', 'equity'), {
-    points: stripUndefined(payload.equityCurve.slice(-2000)),
+  // Per-dataset journal doc so pulling one instrument never mixes in another instrument
+  batch.set(doc(svc.db, 'users', uid, 'datasetJournals', safeDatasetId), {
+    datasetId: safeDatasetId,
+    symbol: safeSymbol,
+    account: stripUndefined(payload.account),
+    positions: cappedPositions,
+    orders: stripUndefined(newestOrders),
+    equityPoints: cappedEquity,
     updatedAt: serverTimestamp(),
   });
 
@@ -193,17 +200,19 @@ export async function pushJournalStateToCloud(
 }
 
 /**
- * Save closed trade journal entries (batched in chunks <= 400 to respect Firestore limits).
+ * Save closed trade journal entries tagged with `datasetId` so pulls never mix instruments.
  */
 export async function pushTradesToCloud(
   uid: string,
   symbol: string,
-  trades: ClosedTrade[]
+  trades: ClosedTrade[],
+  datasetId: string
 ): Promise<void> {
   const svc = getFirebaseServices();
   if (!svc || trades.length === 0) return;
 
   const safeSymbol = symbol.slice(0, 60) || 'NIFTY50';
+  const safeDatasetId = sanitizeCloudId(datasetId);
   const chunkSize = 350;
   for (let i = 0; i < trades.length; i += chunkSize) {
     const batch = writeBatch(svc.db);
@@ -212,7 +221,8 @@ export async function pushTradesToCloud(
       batch.set(doc(svc.db, 'users', uid, 'trades', t.id), {
         id: t.id,
         positionId: t.positionId,
-        symbol: safeSymbol,
+        datasetId: sanitizeCloudId(t.datasetId ?? safeDatasetId),
+        symbol: (t.symbol ?? safeSymbol).slice(0, 60),
         side: t.side,
         entryTime: t.entryTime,
         exitTime: t.exitTime,
@@ -250,13 +260,47 @@ export async function pushAllToCloud(
   await Promise.all([
     pushDrawingsToCloud(user.uid, payload.meta, payload.timeframe, payload.drawings),
     pushJournalStateToCloud(user.uid, {
+      datasetId: payload.meta.id,
+      symbol: payload.meta.symbol,
       account: payload.account,
       positions: payload.positions,
       orders: payload.orders,
       equityCurve: payload.equityCurve,
     }),
-    pushTradesToCloud(user.uid, payload.meta.symbol, payload.closedTrades),
+    pushTradesToCloud(user.uid, payload.meta.symbol, payload.closedTrades, payload.meta.id),
   ]);
+}
+
+/**
+ * Explicitly deletes cloud trades and per-dataset journal state for ONE dataset.
+ * Called ONLY after explicit user confirmation on Reset Account so deleted trades
+ * do not reappear on a later pull.
+ */
+export async function deleteCloudDatasetJournal(uid: string, datasetId: string): Promise<number> {
+  const svc = getFirebaseServices();
+  if (!svc) return 0;
+
+  const safeDatasetId = sanitizeCloudId(datasetId);
+  const tradesQuery = query(
+    collection(svc.db, 'users', uid, 'trades'),
+    where('datasetId', '==', safeDatasetId)
+  );
+  const tradesSnap = await getDocs(tradesQuery);
+
+  let deletedCount = 0;
+  const refs = tradesSnap.docs.map((d) => d.ref);
+  const chunkSize = 400;
+  for (let i = 0; i < refs.length; i += chunkSize) {
+    const batch = writeBatch(svc.db);
+    for (const ref of refs.slice(i, i + chunkSize)) {
+      batch.delete(ref);
+      deletedCount += 1;
+    }
+    await batch.commit();
+  }
+
+  await deleteDoc(doc(svc.db, 'users', uid, 'datasetJournals', safeDatasetId));
+  return deletedCount;
 }
 
 export async function listSavedCharts(uid: string): Promise<SavedChartSummary[]> {
@@ -285,7 +329,7 @@ export async function pullDrawingsForChart(
 ): Promise<{ drawings: DrawingObject[]; timeframe: Timeframe } | null> {
   const svc = getFirebaseServices();
   if (!svc) return null;
-  const chartId = sanitizeChartId(datasetId);
+  const chartId = sanitizeCloudId(datasetId);
   const snap = await getDoc(doc(svc.db, 'users', uid, 'charts', chartId));
   if (!snap.exists()) return null;
   const data = snap.data();
@@ -295,18 +339,25 @@ export async function pullDrawingsForChart(
   };
 }
 
+/**
+ * Pull cloud data scoped strictly to `datasetId` so instruments never mix together.
+ */
 export async function pullAllFromCloud(uid: string, datasetId: string): Promise<CloudPullResult> {
   const svc = getFirebaseServices();
   if (!svc) throw new Error('Firebase is not configured.');
 
-  const chartId = sanitizeChartId(datasetId);
+  const safeDatasetId = sanitizeCloudId(datasetId);
 
-  const [acctSnap, stateSnap, equitySnap, chartSnap, tradesSnap, savedCharts] = await Promise.all([
+  const [acctSnap, dsJournalSnap, chartSnap, tradesSnap, savedCharts] = await Promise.all([
     getDoc(doc(svc.db, 'users', uid, 'settings', 'account')),
-    getDoc(doc(svc.db, 'users', uid, 'journal', 'state')),
-    getDoc(doc(svc.db, 'users', uid, 'journal', 'equity')),
-    getDoc(doc(svc.db, 'users', uid, 'charts', chartId)),
-    getDocs(query(collection(svc.db, 'users', uid, 'trades'), orderBy('exitTime', 'desc'))),
+    getDoc(doc(svc.db, 'users', uid, 'datasetJournals', safeDatasetId)),
+    getDoc(doc(svc.db, 'users', uid, 'charts', safeDatasetId)),
+    getDocs(
+      query(
+        collection(svc.db, 'users', uid, 'trades'),
+        where('datasetId', '==', safeDatasetId)
+      )
+    ),
     listSavedCharts(uid),
   ]);
 
@@ -316,6 +367,8 @@ export async function pullAllFromCloud(uid: string, datasetId: string): Promise<
     trades.push({
       id: String(t.id ?? docSnap.id),
       positionId: String(t.positionId ?? ''),
+      datasetId: typeof t.datasetId === 'string' ? t.datasetId : safeDatasetId,
+      symbol: typeof t.symbol === 'string' ? t.symbol : undefined,
       side: t.side === 'sell' ? 'sell' : 'buy',
       entryTime: Number(t.entryTime ?? 0),
       exitTime: Number(t.exitTime ?? 0),
@@ -331,13 +384,16 @@ export async function pullAllFromCloud(uid: string, datasetId: string): Promise<
       equityAfter: Number(t.equityAfter ?? 0),
     });
   });
+  trades.sort((a, b) => b.exitTime - a.exitTime);
+
+  const dsData = dsJournalSnap.exists() ? dsJournalSnap.data() : null;
 
   return {
-    account: acctSnap.exists() ? (acctSnap.data() as AccountState) : null,
-    positions: stateSnap.exists() ? ((stateSnap.data().positions ?? []) as Position[]) : null,
-    orders: stateSnap.exists() ? ((stateSnap.data().orders ?? []) as Order[]) : null,
-    equityCurve: equitySnap.exists() ? ((equitySnap.data().points ?? []) as EquityPoint[]) : null,
-    closedTrades: trades.length > 0 ? trades : null,
+    account: (dsData?.account as AccountState | undefined) ?? (acctSnap.exists() ? (acctSnap.data() as AccountState) : null),
+    positions: dsData ? ((dsData.positions ?? []) as Position[]) : null,
+    orders: dsData ? ((dsData.orders ?? []) as Order[]) : null,
+    equityCurve: dsData ? ((dsData.equityPoints ?? []) as EquityPoint[]) : null,
+    closedTrades: trades.length > 0 ? trades : dsData ? [] : null,
     drawings: chartSnap.exists() ? ((chartSnap.data().drawings ?? []) as DrawingObject[]) : null,
     chartTimeframe: chartSnap.exists() ? ((chartSnap.data().timeframe as Timeframe) ?? null) : null,
     savedCharts,

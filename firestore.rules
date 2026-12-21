@@ -47,10 +47,31 @@ rules_version = '2';
 //   - points:    list of maps (required, size <= 2000)
 //   - updatedAt: timestamp (required)
 //
+// Collection: users/{userId}/datasetJournals
+// Document ID: {datasetId} (length 1..100, must match payload datasetId)
+//   - datasetId:    string (required, immutable, length 1..100, == datasetId)
+//   - symbol:       string (required, length 1..60)
+//   - account:      map (required, AccountState snapshot)
+//       - startingBalance:    number (required, > 0 && <= 1e12)
+//       - balance:            number (required, finite in [-1e15, 1e15])
+//       - equity:             number (required, finite in [-1e15, 1e15])
+//       - unrealizedPnL:      number (optional, finite in [-1e15, 1e15])
+//       - realizedPnL:        number (optional, finite in [-1e15, 1e15])
+//       - defaultRiskPercent: number (required, > 0 && <= 100)
+//       - currency:           string (required, enum: 'INR' | 'USD')
+//       - commissionPerOrder: number (optional, >= 0 && <= 100000)
+//       - slippagePoints:     number (optional, >= 0 && <= 100000)
+//       - fillAssumption:     string (required, enum: 'conservative' | 'optimistic')
+//   - positions:    list of maps (required, size <= 200)
+//   - orders:       list of maps (required, size <= 500)
+//   - equityPoints: list of maps (required, size <= 2000)
+//   - updatedAt:    timestamp (required)
+//
 // Collection: users/{userId}/trades
 // Document ID: {tradeId} (length 1..100, must match payload id)
 //   - id:          string (required, immutable, length 1..100, == tradeId)
 //   - positionId:  string (required, immutable, length 1..100)
+//   - datasetId:   string | null (optional, immutable once set, length 1..100 if string)
 //   - symbol:      string (required, length 1..60)
 //   - side:        string (required, enum: 'buy' | 'sell')
 //   - entryTime:   number (required, immutable, >= 0 && <= 4102444800000)
@@ -237,6 +258,76 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDatasetAccount(account) {
+      let requiredFields = [
+        'startingBalance',
+        'balance',
+        'equity',
+        'defaultRiskPercent',
+        'currency',
+        'fillAssumption'
+      ];
+      let allowedFields = [
+        'startingBalance',
+        'balance',
+        'equity',
+        'unrealizedPnL',
+        'realizedPnL',
+        'defaultRiskPercent',
+        'currency',
+        'commissionPerOrder',
+        'slippagePoints',
+        'fillAssumption'
+      ];
+      return account is map &&
+        hasRequiredFields(account, requiredFields) &&
+        hasOnlyAllowedFields(account, allowedFields) &&
+        isPositiveBoundedNumber(account.startingBalance, 1000000000000) &&
+        isFiniteNumber(account.balance, -1000000000000000, 1000000000000000) &&
+        isFiniteNumber(account.equity, -1000000000000000, 1000000000000000) &&
+        (!('unrealizedPnL' in account) ||
+          isFiniteNumber(account.unrealizedPnL, -1000000000000000, 1000000000000000)) &&
+        (!('realizedPnL' in account) ||
+          isFiniteNumber(account.realizedPnL, -1000000000000000, 1000000000000000)) &&
+        isPositiveBoundedNumber(account.defaultRiskPercent, 100) &&
+        account.currency is string &&
+        account.currency in ['INR', 'USD'] &&
+        (!('commissionPerOrder' in account) ||
+          isFiniteNumber(account.commissionPerOrder, 0, 100000)) &&
+        (!('slippagePoints' in account) ||
+          isFiniteNumber(account.slippagePoints, 0, 100000)) &&
+        account.fillAssumption is string &&
+        account.fillAssumption in ['conservative', 'optimistic'];
+    }
+
+    function isValidDatasetJournal(data, datasetId) {
+      let fields = [
+        'datasetId',
+        'symbol',
+        'account',
+        'positions',
+        'orders',
+        'equityPoints',
+        'updatedAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+        hasOnlyAllowedFields(data, fields) &&
+        isNonEmptyString(data.datasetId, 100) &&
+        data.datasetId == datasetId &&
+        isNonEmptyString(data.symbol, 60) &&
+        isValidDatasetAccount(data.account) &&
+        isValidMapList(data.positions, 200) &&
+        isValidMapList(data.orders, 500) &&
+        isValidMapList(data.equityPoints, 2000) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isDatasetIdImmutableIfPresent() {
+      return !('datasetId' in resource.data) ||
+        ('datasetId' in request.resource.data &&
+          request.resource.data.datasetId == resource.data.datasetId);
+    }
+
     function isValidTrade(data, tradeId) {
       let requiredFields = [
         'id',
@@ -259,6 +350,7 @@ service cloud.firestore {
       let allowedFields = [
         'id',
         'positionId',
+        'datasetId',
         'symbol',
         'side',
         'entryTime',
@@ -280,6 +372,9 @@ service cloud.firestore {
         isNonEmptyString(data.id, 100) &&
         data.id == tradeId &&
         isNonEmptyString(data.positionId, 100) &&
+        (!('datasetId' in data) ||
+          data.datasetId == null ||
+          isNonEmptyString(data.datasetId, 100)) &&
         isNonEmptyString(data.symbol, 60) &&
         data.side is string &&
         data.side in ['buy', 'sell'] &&
@@ -369,6 +464,23 @@ service cloud.firestore {
           isValidJournalEquity(request.resource.data);
       }
 
+      // Per-dataset trading journal state (positions, orders, equity curve, account snapshot)
+      // Note: allow list omits datasetId checks so collection queries succeed statically
+      match /datasetJournals/{datasetId} {
+        allow get: if isOwner(userId) && isValidId(userId, 128) && isValidId(datasetId, 100);
+        allow list: if isOwner(userId) && isValidId(userId, 128);
+        allow create: if isOwner(userId) &&
+          isValidId(userId, 128) &&
+          isValidId(datasetId, 100) &&
+          isValidDatasetJournal(request.resource.data, datasetId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId, 128) &&
+          isValidId(datasetId, 100) &&
+          isValidDatasetJournal(request.resource.data, datasetId) &&
+          areImmutableFieldsUnchanged(['datasetId']);
+        allow delete: if isOwner(userId) && isValidId(userId, 128) && isValidId(datasetId, 100);
+      }
+
       // Individual closed trade journal entries
       // Note: allow list omits tradeId checks so collection queries succeed statically
       match /trades/{tradeId} {
@@ -382,7 +494,8 @@ service cloud.firestore {
           isValidId(userId, 128) &&
           isValidId(tradeId, 100) &&
           isValidTrade(request.resource.data, tradeId) &&
-          areImmutableFieldsUnchanged(['id', 'positionId', 'entryTime']);
+          areImmutableFieldsUnchanged(['id', 'positionId', 'entryTime']) &&
+          isDatasetIdImmutableIfPresent();
         allow delete: if isOwner(userId) && isValidId(userId, 128) && isValidId(tradeId, 100);
       }
     }

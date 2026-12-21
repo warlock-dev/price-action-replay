@@ -250,6 +250,8 @@ export type ExitReason =
 export interface ClosedTrade {
   id: string;
   positionId: string;
+  datasetId?: string;
+  symbol?: string;
   side: OrderSide;
   entryTime: number;
   exitTime: number;
