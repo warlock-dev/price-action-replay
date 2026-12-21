@@ -941,7 +941,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
         if (state.selectedDrawingId) {
           const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
           if (sel && !sel.locked && !sel.hidden) {
-            const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y);
+            const isTouch = e.pointerType === 'touch';
+        const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y, isTouch ? 18 : 9);
             if (handle) {
               setCursorStyle(handle.cursor);
               return;
@@ -1085,7 +1086,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     if (state.selectedDrawingId && !state.hideAllDrawings) {
       const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
       if (sel && !sel.locked && !sel.hidden) {
-        const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y);
+        const isTouch = e.pointerType === 'touch';
+        const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y, isTouch ? 18 : 9);
         if (handle) {
           interactionRef.current = {
             mode: 'dragging-handle',
@@ -1161,6 +1163,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           height: '100%',
           cursor: cursorStyle,
           pointerEvents: interceptPointer ? 'auto' : 'none',
+          touchAction: interceptPointer ? 'none' : 'auto',
         }}
         onPointerDown={handlePointerDown}
         onDoubleClick={handleDoubleClick}

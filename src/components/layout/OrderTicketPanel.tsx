@@ -5,7 +5,10 @@ import { OrderSide, OrderType } from '../../types/trading';
 import { calculateRiskQuantity } from '../../engine/matchingEngine';
 import { formatMoney, formatPrice, formatRatio } from '../../utils/format';
 
-export const OrderTicketPanel: React.FC = () => {
+export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: () => void }> = ({
+  mobileOpen = false,
+  onMobileClose,
+}) => {
   const orderTicketOpen = useTradingStore((s) => s.orderTicketOpen);
   const account = useTradingStore((s) => s.account);
   const baseCandles = useTradingStore((s) => s.baseCandles);
@@ -52,7 +55,7 @@ export const OrderTicketPanel: React.FC = () => {
     setRiskPct(String(account.defaultRiskPercent));
   }, [account.defaultRiskPercent]);
 
-  if (!orderTicketOpen) return null;
+  if (!orderTicketOpen && !mobileOpen) return null;
 
   const entryRef =
     orderType === 'market' ? currentClose : Number(limitPrice) || currentClose;
@@ -92,7 +95,32 @@ export const OrderTicketPanel: React.FC = () => {
     slNum !== null && ((side === 'buy' && slNum >= entryRef) || (side === 'sell' && slNum <= entryRef));
 
   return (
-    <aside className="w-[264px] shrink-0 bg-[#1e222d] border-l border-[#2a2e39] flex flex-col overflow-y-auto z-20">
+    <>
+      {mobileOpen && (
+        <div
+          className="md:hidden fixed inset-0 bg-black/60 z-40"
+          onClick={onMobileClose}
+        />
+      )}
+      <aside
+        className={`${
+          mobileOpen
+            ? 'fixed inset-x-0 bottom-14 z-50 max-h-[78vh] rounded-t-xl border-t border-[#363c4e] shadow-2xl flex'
+            : 'hidden md:flex w-[264px] border-l border-[#2a2e39]'
+        } shrink-0 bg-[#1e222d] flex-col overflow-y-auto md:z-20`}
+      >
+        {mobileOpen && (
+          <div className="flex items-center justify-between px-3 py-2 border-b border-[#2a2e39] bg-[#1a1e28]">
+            <span className="text-[12px] font-semibold text-[#e2e8f0]">Order Ticket</span>
+            <button
+              type="button"
+              onClick={onMobileClose}
+              className="px-2 py-0.5 rounded bg-[#2a2e39] text-[11px] text-[#d1d4dc]"
+            >
+              Done
+            </button>
+          </div>
+        )}
       {/* Account Summary Header */}
       <div className="p-3 border-b border-[#2a2e39] bg-[#1a1e28]">
         <div className="flex items-center justify-between mb-2">
@@ -377,5 +405,6 @@ export const OrderTicketPanel: React.FC = () => {
         )}
       </form>
     </aside>
+    </>
   );
 };

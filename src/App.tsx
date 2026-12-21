@@ -1,15 +1,18 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { TopToolbar } from './components/layout/TopToolbar';
-import { LeftDrawingRail } from './components/layout/LeftDrawingRail';
+import { LeftDrawingRail, MobileDrawingStrip } from './components/layout/LeftDrawingRail';
 import { TradingChart } from './components/chart/TradingChart';
 import { OrderTicketPanel } from './components/layout/OrderTicketPanel';
 import { BottomDrawer } from './components/layout/BottomDrawer';
 import { ReplayToolbar } from './components/layout/ReplayToolbar';
+import { MobileNavBar, MobilePanel } from './components/layout/MobileNavBar';
 import { CsvUploadModal } from './components/modals/CsvUploadModal';
 import { SettingsModal } from './components/modals/SettingsModal';
 import { GoToDateModal } from './components/modals/GoToDateModal';
+import { CloudSyncModal } from './components/modals/CloudSyncModal';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useReplayLoop } from './hooks/useReplayLoop';
+import { useCloudSync } from './hooks/useCloudSync';
 import { useTradingStore } from './store/useTradingStore';
 
 const ToastStack: React.FC = () => {
@@ -18,7 +21,7 @@ const ToastStack: React.FC = () => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed top-14 right-4 z-50 flex flex-col gap-1.5 pointer-events-none">
+    <div className="fixed top-20 md:top-14 right-2 md:right-4 z-50 flex flex-col gap-1.5 pointer-events-none max-w-[90vw]">
       {toasts.map((t) => {
         const colors =
           t.tone === 'success'
@@ -46,6 +49,11 @@ export function App() {
   useKeyboardShortcuts();
   useReplayLoop();
 
+  const [mobilePanel, setMobilePanel] = useState<MobilePanel>('chart');
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [configVersion, setConfigVersion] = useState(0);
+
+  const cloud = useCloudSync(configVersion);
   const hydratePersistedDataset = useTradingStore((s) => s.hydratePersistedDataset);
 
   useEffect(() => {
@@ -53,24 +61,42 @@ export function App() {
   }, [hydratePersistedDataset]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#131722] text-[#d1d4dc] overflow-hidden">
-      {/* Top Control Bar */}
-      <TopToolbar />
+    <div className="h-[100dvh] w-screen flex flex-col bg-[#131722] text-[#d1d4dc] overflow-hidden">
+      {/* Top Control Bar (Responsive Phone + Desktop) */}
+      <TopToolbar
+        cloudUser={cloud.user}
+        syncStatus={cloud.syncStatus}
+        onOpenCloud={() => setCloudModalOpen(true)}
+      />
 
       {/* Main Workspace Row */}
-      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
-        {/* Left Drawing Tools Rail */}
+      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative">
+        {/* Desktop Left Drawing Tools Rail */}
         <LeftDrawingRail />
 
-        {/* Center Column: Chart Stage + Bottom Trade Journal / Analytics Drawer */}
+        {/* Center Column: Chart Stage + Desktop Bottom Trade Journal / Analytics Drawer */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           <TradingChart />
-          <BottomDrawer />
+          <BottomDrawer
+            mobileOpen={mobilePanel === 'journal'}
+            onMobileClose={() => setMobilePanel('chart')}
+          />
         </div>
 
-        {/* Right Paper Trading Order Ticket */}
-        <OrderTicketPanel />
+        {/* Desktop Right Paper Trading Order Ticket / Mobile Slide-Up Sheet */}
+        <OrderTicketPanel
+          mobileOpen={mobilePanel === 'trade'}
+          onMobileClose={() => setMobilePanel('chart')}
+        />
       </div>
+
+      {/* Mobile Drawing Tool Strip (visible above bottom nav when "Draw" tab active) */}
+      {mobilePanel === 'draw' && (
+        <MobileDrawingStrip onToolPicked={() => setMobilePanel('chart')} />
+      )}
+
+      {/* Mobile Bottom Navigation Bar */}
+      <MobileNavBar activePanel={mobilePanel} onSelectPanel={setMobilePanel} />
 
       {/* Floating Bar Replay Transport Controls */}
       <ReplayToolbar />
@@ -79,6 +105,17 @@ export function App() {
       <GoToDateModal />
       <CsvUploadModal />
       <SettingsModal />
+      <CloudSyncModal
+        open={cloudModalOpen}
+        onClose={() => setCloudModalOpen(false)}
+        user={cloud.user}
+        syncStatus={cloud.syncStatus}
+        lastSyncedAt={cloud.lastSyncedAt}
+        autoSync={cloud.autoSync}
+        onToggleAutoSync={cloud.toggleAutoSync}
+        onConfigChanged={() => setConfigVersion((v) => v + 1)}
+        onSyncComplete={(st) => cloud.markSynced(st)}
+      />
       <ToastStack />
     </div>
   );

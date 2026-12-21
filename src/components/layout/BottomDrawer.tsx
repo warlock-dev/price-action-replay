@@ -13,7 +13,10 @@ import {
   formatTimestamp,
 } from '../../utils/format';
 
-export const BottomDrawer: React.FC = () => {
+export const BottomDrawer: React.FC<{ mobileOpen?: boolean; onMobileClose?: () => void }> = ({
+  mobileOpen = false,
+  onMobileClose,
+}) => {
   const open = useTradingStore((s) => s.bottomDrawerOpen);
   const setOpen = useTradingStore((s) => s.setBottomDrawerOpen);
   const tab = useTradingStore((s) => s.bottomTab);
@@ -46,11 +49,20 @@ export const BottomDrawer: React.FC = () => {
   ];
 
   return (
-    <section
-      className={`shrink-0 bg-[#1e222d] border-t border-[#2a2e39] flex flex-col transition-all duration-150 z-20 ${
-        open ? 'h-[215px]' : 'h-8'
-      }`}
-    >
+    <>
+      {mobileOpen && (
+        <div
+          className="md:hidden fixed inset-0 bg-black/60 z-40"
+          onClick={onMobileClose}
+        />
+      )}
+      <section
+        className={`${
+          mobileOpen
+            ? 'fixed inset-x-0 bottom-14 z-50 h-[66vh] rounded-t-xl border-t border-[#363c4e] shadow-2xl flex'
+            : `hidden md:flex ${open ? 'h-[215px]' : 'h-8'} border-t border-[#2a2e39]`
+        } shrink-0 bg-[#1e222d] flex-col transition-all duration-150 md:z-20`}
+      >
       {/* Tab Bar */}
       <div className="h-8 shrink-0 px-2 flex items-center justify-between border-b border-[#2a2e39] bg-[#1a1e28]">
         <div className="flex items-center gap-0.5 h-full">
@@ -104,17 +116,23 @@ export const BottomDrawer: React.FC = () => {
             </>
           )}
           <button
-            onClick={() => setOpen(!open)}
-            title={open ? 'Collapse drawer' : 'Expand drawer'}
+            onClick={() => (mobileOpen && onMobileClose ? onMobileClose() : setOpen(!open))}
+            title={mobileOpen ? 'Close Journal' : open ? 'Collapse drawer' : 'Expand drawer'}
             className="p-1 rounded text-[#787b86] hover:text-[#e2e8f0] hover:bg-[#2a2e39]"
           >
-            {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+            {mobileOpen ? (
+              <X className="w-4 h-4" />
+            ) : open ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5" />
+            )}
           </button>
         </div>
       </div>
 
       {/* Tab Content */}
-      {open && (
+      {(open || mobileOpen) && (
         <div className="flex-1 overflow-auto min-h-0">
           {/* 1. Open Positions */}
           {tab === 'positions' && (
@@ -406,6 +424,7 @@ export const BottomDrawer: React.FC = () => {
         </div>
       )}
     </section>
+    </>
   );
 };
 

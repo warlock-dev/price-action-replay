@@ -34,7 +34,7 @@ export const ReplayToolbar: React.FC = () => {
   const maxIdx = Math.max(1, baseCandlesCount - 1);
 
   return (
-    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex flex-col gap-1.5 px-3 py-2 rounded-lg bg-[#1e222d]/95 backdrop-blur-md border border-[#363c4e] shadow-2xl min-w-[360px] max-w-[92vw]">
+    <div className="fixed bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col gap-1.5 px-2.5 md:px-3 py-2 rounded-lg bg-[#1e222d]/95 backdrop-blur-md border border-[#363c4e] shadow-2xl w-[calc(100vw-16px)] md:w-auto md:min-w-[380px] max-w-[96vw]">
       {/* Scrubber Slider across entire 6.5-month dataset */}
       {replay.active && (
         <div className="flex items-center gap-2">

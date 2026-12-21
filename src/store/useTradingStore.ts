@@ -205,6 +205,15 @@ export interface TradingStore {
   setCsvModalOpen: (open: boolean) => void;
   setSettingsModalOpen: (open: boolean) => void;
   setGoToDateOpen: (open: boolean) => void;
+  applyCloudSnapshot: (snap: Partial<{
+    account: AccountState;
+    positions: Position[];
+    orders: Order[];
+    closedTrades: ClosedTrade[];
+    equityCurve: EquityPoint[];
+    drawings: DrawingObject[];
+    timeframe: Timeframe;
+  }>) => void;
   pushToast: (message: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
 }
@@ -1031,6 +1040,28 @@ export const useTradingStore = create<TradingStore>()(
       setCsvModalOpen: (open) => set({ csvModalOpen: open }),
       setSettingsModalOpen: (open) => set({ settingsModalOpen: open }),
       setGoToDateOpen: (open) => set({ goToDateOpen: open }),
+
+      applyCloudSnapshot: (snap) => {
+        const state = get();
+        const validTfs = getAvailableTimeframes(state.datasetMeta.baseTimeframe);
+        const nextTf =
+          snap.timeframe && validTfs.includes(snap.timeframe) ? snap.timeframe : state.timeframe;
+        const cutoff = state.replay.active ? state.replay.cursorTime : null;
+        const nextDisplay =
+          nextTf !== state.timeframe
+            ? resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, nextTf, cutoff)
+            : state.displayCandles;
+        set({
+          account: snap.account ? { ...state.account, ...snap.account } : state.account,
+          positions: snap.positions ?? state.positions,
+          orders: snap.orders ?? state.orders,
+          closedTrades: snap.closedTrades ?? state.closedTrades,
+          equityCurve: snap.equityCurve ?? state.equityCurve,
+          drawings: snap.drawings ?? state.drawings,
+          timeframe: nextTf,
+          displayCandles: nextDisplay,
+        });
+      },
 
       pushToast: (message, tone = 'info') => {
         const id = createId('toast');

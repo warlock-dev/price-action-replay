@@ -46,6 +46,9 @@ const TOOL_GROUPS: ToolItem[][] = [
   ],
 ];
 
+const FLAT_TOOLS = TOOL_GROUPS.flat();
+
+/** Desktop vertical drawing rail */
 export const LeftDrawingRail: React.FC = () => {
   const activeTool = useTradingStore((s) => s.activeTool);
   const setActiveTool = useTradingStore((s) => s.setActiveTool);
@@ -61,7 +64,7 @@ export const LeftDrawingRail: React.FC = () => {
   const drawingsCount = useTradingStore((s) => s.drawings.length);
 
   return (
-    <aside className="w-11 shrink-0 bg-[#1e222d] border-r border-[#2a2e39] flex flex-col items-center py-2 justify-between z-20">
+    <aside className="hidden md:flex w-11 shrink-0 bg-[#1e222d] border-r border-[#2a2e39] flex-col items-center py-2 justify-between z-20">
       <div className="flex flex-col items-center gap-1 w-full">
         {TOOL_GROUPS.map((group, gi) => (
           <React.Fragment key={gi}>
@@ -89,7 +92,6 @@ export const LeftDrawingRail: React.FC = () => {
 
         <div className="w-6 h-px bg-[#2a2e39] my-1" />
 
-        {/* Magnet Mode */}
         <button
           onClick={toggleMagnet}
           title="Magnet Mode — Snap to OHLC wicks/bodies (Alt+M)"
@@ -102,7 +104,6 @@ export const LeftDrawingRail: React.FC = () => {
           <Magnet className="w-4 h-4" />
         </button>
 
-        {/* Hide/Show All Drawings */}
         <button
           onClick={toggleHideAllDrawings}
           title={hideAllDrawings ? 'Show All Drawings' : 'Hide All Drawings'}
@@ -116,7 +117,6 @@ export const LeftDrawingRail: React.FC = () => {
         </button>
       </div>
 
-      {/* Bottom History & Clear Actions */}
       <div className="flex flex-col items-center gap-1 w-full">
         <button
           onClick={undoDrawing}
@@ -145,5 +145,66 @@ export const LeftDrawingRail: React.FC = () => {
         </button>
       </div>
     </aside>
+  );
+};
+
+/** Compact horizontal touch drawing strip for mobile phones */
+export const MobileDrawingStrip: React.FC<{ onToolPicked?: () => void }> = ({ onToolPicked }) => {
+  const activeTool = useTradingStore((s) => s.activeTool);
+  const setActiveTool = useTradingStore((s) => s.setActiveTool);
+  const magnetMode = useTradingStore((s) => s.magnetMode);
+  const toggleMagnet = useTradingStore((s) => s.toggleMagnet);
+  const undoDrawing = useTradingStore((s) => s.undoDrawing);
+  const canUndo = useTradingStore((s) => s.canUndoDrawing);
+  const clearAllDrawings = useTradingStore((s) => s.clearAllDrawings);
+  const drawingsCount = useTradingStore((s) => s.drawings.length);
+
+  return (
+    <div className="md:hidden shrink-0 bg-[#1e222d] border-t border-[#2a2e39] px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto z-30">
+      {FLAT_TOOLS.map((item) => {
+        const Icon = item.icon;
+        const isActive = activeTool === item.id;
+        return (
+          <button
+            key={item.id}
+            onClick={() => {
+              setActiveTool(item.id);
+              onToolPicked?.();
+            }}
+            className={`w-10 h-10 shrink-0 rounded-lg flex items-center justify-center transition-colors ${
+              isActive
+                ? 'bg-[#2962ff] text-white'
+                : 'bg-[#131722] text-[#d1d4dc] border border-[#2a2e39]'
+            }`}
+            title={item.label}
+          >
+            <Icon className="w-4.5 h-4.5" />
+          </button>
+        );
+      })}
+      <div className="w-px h-7 bg-[#2a2e39] shrink-0" />
+      <button
+        onClick={toggleMagnet}
+        className={`w-10 h-10 shrink-0 rounded-lg flex items-center justify-center ${
+          magnetMode ? 'bg-[#f59e0b]/25 text-[#fbbf24] border border-[#f59e0b]/50' : 'bg-[#131722] text-[#9ca3af] border border-[#2a2e39]'
+        }`}
+      >
+        <Magnet className="w-4 h-4" />
+      </button>
+      <button
+        onClick={undoDrawing}
+        disabled={!canUndo}
+        className="w-10 h-10 shrink-0 rounded-lg bg-[#131722] text-[#9ca3af] border border-[#2a2e39] flex items-center justify-center disabled:opacity-30"
+      >
+        <Undo2 className="w-4 h-4" />
+      </button>
+      <button
+        onClick={clearAllDrawings}
+        disabled={drawingsCount === 0}
+        className="w-10 h-10 shrink-0 rounded-lg bg-[#131722] text-[#ef5350] border border-[#2a2e39] flex items-center justify-center disabled:opacity-30"
+      >
+        <Trash2 className="w-4 h-4" />
+      </button>
+    </div>
   );
 };
