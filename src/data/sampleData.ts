@@ -28,9 +28,9 @@ export interface DemoInstrumentDef {
 }
 
 export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
-  // --- NIFTY 50 (NSE, Lot 75) ---
+  // --- NIFTY 50 (NSE, Lot 75 — revised in Phase 2 to 65 per NSE circular) ---
   {
-    id: 'demo_nifty50_1m_6m',
+    id: 'demo_nifty50_1m_6m_v1',
     symbol: 'NIFTY50',
     name: 'NIFTY 50 Futures (6.6M • 1m)',
     group: 'NIFTY',
@@ -46,7 +46,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     minPrice: 17500,
   },
   {
-    id: 'demo_nifty_ce_1m_6m',
+    id: 'demo_nifty_ce_1m_6m_v1',
     symbol: 'NIFTY ATM CE',
     name: 'NIFTY Weekly ATM Call (6.6M • 1m)',
     group: 'NIFTY',
@@ -60,14 +60,14 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     impulseDriftSpan: 6.5,
     gapStd: 55,
     minPrice: 5,
-    underlyingId: 'demo_nifty50_1m_6m',
+    underlyingId: 'demo_nifty50_1m_6m_v1',
     optionSide: 'call',
     basePremium: 185,
     delta: 0.52,
     dailyTheta: 18,
   },
   {
-    id: 'demo_nifty_pe_1m_6m',
+    id: 'demo_nifty_pe_1m_6m_v1',
     symbol: 'NIFTY ATM PE',
     name: 'NIFTY Weekly ATM Put (6.6M • 1m)',
     group: 'NIFTY',
@@ -81,7 +81,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     impulseDriftSpan: 6.5,
     gapStd: 55,
     minPrice: 5,
-    underlyingId: 'demo_nifty50_1m_6m',
+    underlyingId: 'demo_nifty50_1m_6m_v1',
     optionSide: 'put',
     basePremium: 178,
     delta: 0.52,
@@ -90,7 +90,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
 
   // --- BANK NIFTY (NSE, Lot 30) ---
   {
-    id: 'demo_banknifty_1m_6m',
+    id: 'demo_banknifty_1m_6m_v1',
     symbol: 'BANKNIFTY',
     name: 'BANKNIFTY Futures (6.6M • 1m)',
     group: 'BANKNIFTY',
@@ -106,7 +106,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     minPrice: 36000,
   },
   {
-    id: 'demo_banknifty_ce_1m_6m',
+    id: 'demo_banknifty_ce_1m_6m_v1',
     symbol: 'BNF ATM CE',
     name: 'BANKNIFTY ATM Call (6.6M • 1m)',
     group: 'BANKNIFTY',
@@ -120,14 +120,14 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     impulseDriftSpan: 17.0,
     gapStd: 145,
     minPrice: 8,
-    underlyingId: 'demo_banknifty_1m_6m',
+    underlyingId: 'demo_banknifty_1m_6m_v1',
     optionSide: 'call',
     basePremium: 390,
     delta: 0.51,
     dailyTheta: 38,
   },
   {
-    id: 'demo_banknifty_pe_1m_6m',
+    id: 'demo_banknifty_pe_1m_6m_v1',
     symbol: 'BNF ATM PE',
     name: 'BANKNIFTY ATM Put (6.6M • 1m)',
     group: 'BANKNIFTY',
@@ -141,7 +141,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     impulseDriftSpan: 17.0,
     gapStd: 145,
     minPrice: 8,
-    underlyingId: 'demo_banknifty_1m_6m',
+    underlyingId: 'demo_banknifty_1m_6m_v1',
     optionSide: 'put',
     basePremium: 375,
     delta: 0.51,
@@ -150,7 +150,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
 
   // --- BSE SENSEX (BSE, Lot 20) ---
   {
-    id: 'demo_sensex_1m_6m',
+    id: 'demo_sensex_1m_6m_v1',
     symbol: 'SENSEX',
     name: 'BSE SENSEX Futures (6.6M • 1m)',
     group: 'SENSEX',
@@ -166,7 +166,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     minPrice: 55000,
   },
   {
-    id: 'demo_sensex_ce_1m_6m',
+    id: 'demo_sensex_ce_1m_6m_v1',
     symbol: 'SENSEX ATM CE',
     name: 'SENSEX Weekly ATM Call (6.6M • 1m)',
     group: 'SENSEX',
@@ -180,14 +180,14 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     impulseDriftSpan: 22.0,
     gapStd: 185,
     minPrice: 10,
-    underlyingId: 'demo_sensex_1m_6m',
+    underlyingId: 'demo_sensex_1m_6m_v1',
     optionSide: 'call',
     basePremium: 460,
     delta: 0.50,
     dailyTheta: 45,
   },
   {
-    id: 'demo_sensex_pe_1m_6m',
+    id: 'demo_sensex_pe_1m_6m_v1',
     symbol: 'SENSEX ATM PE',
     name: 'SENSEX Weekly ATM Put (6.6M • 1m)',
     group: 'SENSEX',
@@ -201,13 +201,37 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     impulseDriftSpan: 22.0,
     gapStd: 185,
     minPrice: 10,
-    underlyingId: 'demo_sensex_1m_6m',
+    underlyingId: 'demo_sensex_1m_6m_v1',
     optionSide: 'put',
     basePremium: 445,
     delta: 0.50,
     dailyTheta: 45,
   },
 ];
+
+/**
+ * Fixed end date for all v1 demo datasets so generated prices never shift
+ * forward onto new dates on subsequent days.
+ */
+export const FIXED_DEMO_END_DATE_UTC = Date.UTC(2026, 11, 21); // Mon, 21 Dec 2026
+
+/**
+ * Maps legacy unversioned demo IDs to their versioned `_v1` replacements so
+ * previously saved drawings/trades can be preserved and flagged for review.
+ */
+export const LEGACY_DEMO_ID_MAP: Record<string, string> = {
+  demo_nifty50_1m: 'demo_nifty50_1m_6m_v1',
+  demo_nifty50_5m_6m: 'demo_nifty50_1m_6m_v1',
+  demo_nifty50_1m_6m: 'demo_nifty50_1m_6m_v1',
+  demo_nifty_ce_1m_6m: 'demo_nifty_ce_1m_6m_v1',
+  demo_nifty_pe_1m_6m: 'demo_nifty_pe_1m_6m_v1',
+  demo_banknifty_1m_6m: 'demo_banknifty_1m_6m_v1',
+  demo_banknifty_ce_1m_6m: 'demo_banknifty_ce_1m_6m_v1',
+  demo_banknifty_pe_1m_6m: 'demo_banknifty_pe_1m_6m_v1',
+  demo_sensex_1m_6m: 'demo_sensex_1m_6m_v1',
+  demo_sensex_ce_1m_6m: 'demo_sensex_ce_1m_6m_v1',
+  demo_sensex_pe_1m_6m: 'demo_sensex_pe_1m_6m_v1',
+};
 
 export const DEMO_INSTRUMENT_IDS = new Set(DEMO_INSTRUMENTS.map((d) => d.id));
 
@@ -235,14 +259,12 @@ function roundToTick(price: number, tick = 0.05): number {
 
 /**
  * Returns the last `count` weekday trading dates (UTC midnight timestamps)
- * ending on the most recent completed weekday on or before today.
+ * ending on the fixed `FIXED_DEMO_END_DATE_UTC` anchor so saved drawings and
+ * trades never drift onto different dates over time.
  */
-function getRecentTradingDays(count: number): number[] {
-  const now = new Date();
-  const cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  if (now.getUTCHours() < 10) {
-    cursor.setUTCDate(cursor.getUTCDate() - 1);
-  }
+function getPinnedTradingDays(count: number, endDateUtcMs = FIXED_DEMO_END_DATE_UTC): number[] {
+  const cursor = new Date(endDateUtcMs);
+  cursor.setUTCHours(0, 0, 0, 0);
 
   const days: number[] = [];
   while (days.length < count) {
@@ -257,7 +279,7 @@ function getRecentTradingDays(count: number): number[] {
 
 function generateIndex1mSeries(def: DemoInstrumentDef): Candle[] {
   const rng = createRng(def.seed);
-  const tradingDays = getRecentTradingDays(145); // ~6.64 months
+  const tradingDays = getPinnedTradingDays(145); // ~6.64 months ending 21 Dec 2026
   const barsPerDay = 375; // 1m bars from 09:15 to 15:29 IST
   const totalBars = tradingDays.length * barsPerDay;
   const candles: Candle[] = new Array(totalBars);
@@ -420,7 +442,8 @@ function deriveOptionSeries(def: DemoInstrumentDef, underlying: Candle[]): Candl
 const seriesCache = new Map<string, Candle[]>();
 
 export function generateDemoDataset(instrumentId: string): { meta: DatasetMeta; candles: Candle[] } {
-  const def = DEMO_INSTRUMENTS.find((d) => d.id === instrumentId) ?? DEMO_INSTRUMENTS[0];
+  const resolvedId = LEGACY_DEMO_ID_MAP[instrumentId] ?? instrumentId;
+  const def = DEMO_INSTRUMENTS.find((d) => d.id === resolvedId) ?? DEMO_INSTRUMENTS[0];
 
   let candles = seriesCache.get(def.id);
   if (!candles) {
@@ -459,5 +482,5 @@ export function generateDemoDataset(instrumentId: string): { meta: DatasetMeta; 
 }
 
 export function generateSampleNiftyDataset(): { meta: DatasetMeta; candles: Candle[] } {
-  return generateDemoDataset('demo_nifty50_1m_6m');
+  return generateDemoDataset('demo_nifty50_1m_6m_v1');
 }
