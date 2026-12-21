@@ -40,7 +40,7 @@ import {
   openMarketPosition,
   processBarExecution,
 } from '../engine/matchingEngine';
-import { loadCandlesFromIdb, saveCandlesToIdb } from './persistence';
+import { IdbSaveResult, loadCandlesFromIdb, saveCandlesToIdb } from './persistence';
 import { createId } from '../utils/id';
 
 interface ReplaySnapshot {
@@ -174,6 +174,8 @@ export interface TradingStore {
   hydratingDataset: boolean;
   datasetWorkspaces: Record<string, DatasetWorkspace>;
   legacyAlignmentWarning: string | null;
+  missingDatasetMeta: DatasetMeta | null;
+  storageWarning: string | null;
 
   // --- Drawing Suite ---
   activeTool: DrawingTool;
@@ -208,10 +210,11 @@ export interface TradingStore {
 
   // --- Actions ---
   hydratePersistedDataset: () => Promise<void>;
-  loadDataset: (meta: DatasetMeta, candles: Candle[]) => void;
+  loadDataset: (meta: DatasetMeta, candles: Candle[]) => Promise<IdbSaveResult>;
   switchDemoInstrument: (instrumentId: string) => void;
   resetToDemoDataset: () => void;
   dismissLegacyAlignmentWarning: () => void;
+  dismissStorageWarning: () => void;
   setTimeframe: (tf: Timeframe) => void;
   toggleTimezone: () => void;
   triggerResetChart: () => void;
@@ -302,6 +305,8 @@ export const useTradingStore = create<TradingStore>()(
       hydratingDataset: false,
       datasetWorkspaces: {},
       legacyAlignmentWarning: null,
+      missingDatasetMeta: null,
+      storageWarning: null,
 
       activeTool: 'cursor',
       magnetMode: true,
@@ -393,6 +398,8 @@ export const useTradingStore = create<TradingStore>()(
             baseCandles: saved,
             timeframe: tf,
             displayCandles: resampleCandles(saved, state.datasetMeta.baseTimeframe, tf, cutoff),
+            missingDatasetMeta: null,
+            storageWarning: null,
             replay: {
               ...state.replay,
               isPlaying: false,
@@ -402,15 +409,26 @@ export const useTradingStore = create<TradingStore>()(
             hydratingDataset: false,
           });
         } else {
-          // Fallback to demo if IndexedDB was cleared externally
-          get().resetToDemoDataset();
-          set({ hydratingDataset: false });
+          // Keep the saved CSV journal, drawings, and metadata intact — ask the user to re-upload the CSV
+          const msg = `Stored candle data for "${state.datasetMeta.symbol}" (${state.datasetMeta.name}) is missing from browser storage. Your drawings, orders, and trade journal were kept intact — please re-upload the CSV file to restore the chart.`;
+          set({
+            baseCandles: [],
+            displayCandles: [],
+            missingDatasetMeta: state.datasetMeta,
+            storageWarning: msg,
+            replay: {
+              ...state.replay,
+              isPlaying: false,
+              selectingCut: false,
+            },
+            hydratingDataset: false,
+          });
         }
       },
 
-      loadDataset: (meta, candles) => {
+      loadDataset: async (meta, candles) => {
         const state = get();
-        saveCandlesToIdb(meta.id, candles);
+        const saveResult = await saveCandlesToIdb(meta.id, candles);
         replayUndoStack = [];
         drawingPast = [];
         drawingFuture = [];
@@ -449,12 +467,18 @@ export const useTradingStore = create<TradingStore>()(
           candles[replay.cursorIndex]?.close ?? candles[candles.length - 1].close
         );
 
+        const nextWarning = saveResult.ok
+          ? null
+          : `Failed to persist candles for "${meta.symbol}" to browser storage: ${saveResult.error}. The chart is loaded for this session, but you will need to re-upload the CSV after reloading.`;
+
         set((s) => ({
           datasetMeta: meta,
           baseCandles: candles,
           displayCandles: display,
           timeframe: preferredTf,
           datasetWorkspaces: nextWorkspaces,
+          missingDatasetMeta: null,
+          storageWarning: nextWarning,
           drawings: saved ? saved.drawings : [],
           selectedDrawingId: null,
           canUndoDrawing: false,
@@ -477,7 +501,12 @@ export const useTradingStore = create<TradingStore>()(
                 ],
           resetChartToken: s.resetChartToken + 1,
         }));
-        get().pushToast(`Loaded ${meta.name} (${candles.length.toLocaleString()} bars)`, 'success');
+        if (saveResult.ok) {
+          get().pushToast(`Loaded ${meta.name} (${candles.length.toLocaleString()} bars)`, 'success');
+        } else {
+          get().pushToast(`Loaded ${meta.name}, but browser storage failed: ${saveResult.error}`, 'warning');
+        }
+        return saveResult;
       },
 
       switchDemoInstrument: (instrumentId) => {
@@ -532,6 +561,7 @@ export const useTradingStore = create<TradingStore>()(
           displayCandles: display,
           timeframe: tf,
           datasetWorkspaces: mergedWorkspaces,
+          missingDatasetMeta: null,
           drawings: saved ? saved.drawings : [],
           selectedDrawingId: null,
           canUndoDrawing: false,
@@ -565,6 +595,7 @@ export const useTradingStore = create<TradingStore>()(
       },
 
       dismissLegacyAlignmentWarning: () => set({ legacyAlignmentWarning: null }),
+      dismissStorageWarning: () => set({ storageWarning: null }),
 
       setTimeframe: (tf) => {
         const state = get();

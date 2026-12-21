@@ -228,7 +228,13 @@ export const TradingChart: React.FC = () => {
     const cSeries = candleSeriesRef.current;
     const vSeries = volumeSeriesRef.current;
     const chart = chartRef.current;
-    if (!cSeries || !vSeries || !chart || displayCandles.length === 0) return;
+    if (!cSeries || !vSeries || !chart) return;
+    if (displayCandles.length === 0) {
+      cSeries.setData([]);
+      vSeries.setData([]);
+      prevDataRef.current = { length: 0, firstTime: 0, lastTime: 0, tf: '', dsId: '' };
+      return;
+    }
 
     const prev = prevDataRef.current;
     const firstTime = displayCandles[0].time;

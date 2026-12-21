@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Upload, X } from 'lucide-react';
 import { TopToolbar } from './components/layout/TopToolbar';
 import { LeftDrawingRail, MobileDrawingStrip } from './components/layout/LeftDrawingRail';
 import { TradingChart } from './components/chart/TradingChart';
@@ -55,6 +56,12 @@ export function App() {
 
   const cloud = useCloudSync(configVersion);
   const hydratePersistedDataset = useTradingStore((s) => s.hydratePersistedDataset);
+  const missingDatasetMeta = useTradingStore((s) => s.missingDatasetMeta);
+  const storageWarning = useTradingStore((s) => s.storageWarning);
+  const legacyAlignmentWarning = useTradingStore((s) => s.legacyAlignmentWarning);
+  const dismissStorageWarning = useTradingStore((s) => s.dismissStorageWarning);
+  const dismissLegacyAlignmentWarning = useTradingStore((s) => s.dismissLegacyAlignmentWarning);
+  const setCsvModalOpen = useTradingStore((s) => s.setCsvModalOpen);
 
   useEffect(() => {
     hydratePersistedDataset();
@@ -68,6 +75,58 @@ export function App() {
         syncStatus={cloud.syncStatus}
         onOpenCloud={() => setCloudModalOpen(true)}
       />
+
+      {/* Non-destructive data safety banners */}
+      {(missingDatasetMeta || storageWarning || legacyAlignmentWarning) && (
+        <div className="shrink-0 flex flex-col divide-y divide-[#2a2e39]/60 border-b border-[#f59e0b]/40 bg-[#2c2212] text-[#fcd34d] text-[11px]">
+          {(storageWarning || missingDatasetMeta) && (
+            <div className="px-3 py-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {storageWarning ??
+                    `Missing candle data for "${missingDatasetMeta?.symbol}" (${missingDatasetMeta?.name}). Re-upload the CSV to restore the chart.`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {missingDatasetMeta && (
+                  <button
+                    onClick={() => setCsvModalOpen(true)}
+                    className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#f59e0b] hover:bg-[#d97706] text-[#131722] font-semibold"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Re-upload CSV
+                  </button>
+                )}
+                {storageWarning && (
+                  <button
+                    onClick={dismissStorageWarning}
+                    aria-label="Dismiss storage warning"
+                    className="p-0.5 rounded hover:bg-black/20"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {legacyAlignmentWarning && (
+            <div className="px-3 py-1.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{legacyAlignmentWarning}</span>
+              </div>
+              <button
+                onClick={dismissLegacyAlignmentWarning}
+                aria-label="Dismiss legacy dataset warning"
+                className="p-0.5 rounded hover:bg-black/20 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Workspace Row */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative">

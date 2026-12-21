@@ -14,6 +14,7 @@ export const CsvUploadModal: React.FC = () => {
   const setOpen = useTradingStore((s) => s.setCsvModalOpen);
   const loadDataset = useTradingStore((s) => s.loadDataset);
   const resetToDemoDataset = useTradingStore((s) => s.resetToDemoDataset);
+  const missingDatasetMeta = useTradingStore((s) => s.missingDatasetMeta);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -22,6 +23,7 @@ export const CsvUploadModal: React.FC = () => {
   const [mapping, setMapping] = useState<CsvColumnMapping | null>(null);
   const [symbol, setSymbol] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>('INR');
+  const [reattachExisting, setReattachExisting] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -67,9 +69,10 @@ export const CsvUploadModal: React.FC = () => {
     setLoading(true);
     try {
       const result = await parseCsvWithMapping(file, mapping);
-      loadDataset(
+      const targetId = missingDatasetMeta && reattachExisting ? missingDatasetMeta.id : createId('csv');
+      await loadDataset(
         {
-          id: createId('csv'),
+          id: targetId,
           name: file.name.replace(/\.csv$/i, ''),
           symbol: symbol.trim().toUpperCase() || 'CUSTOM',
           source: 'csv',
@@ -112,6 +115,19 @@ export const CsvUploadModal: React.FC = () => {
 
         {/* Body */}
         <div className="p-4 overflow-y-auto space-y-4">
+          {missingDatasetMeta && (
+            <label className="flex items-start gap-2 px-3 py-2 rounded bg-[#f59e0b]/12 border border-[#f59e0b]/40 text-[#fcd34d] text-[11px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reattachExisting}
+                onChange={(e) => setReattachExisting(e.target.checked)}
+                className="mt-0.5 accent-[#f59e0b]"
+              />
+              <span>
+                Re-attach candles to missing dataset <strong>{missingDatasetMeta.symbol}</strong> ({missingDatasetMeta.name}) to restore your saved drawings and trade journal.
+              </span>
+            </label>
+          )}
           {!preview ? (
             <div
               onDragOver={(e) => {
