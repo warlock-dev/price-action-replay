@@ -7,6 +7,7 @@ import { BottomDrawer } from './components/layout/BottomDrawer';
 import { ReplayToolbar } from './components/layout/ReplayToolbar';
 import { CsvUploadModal } from './components/modals/CsvUploadModal';
 import { SettingsModal } from './components/modals/SettingsModal';
+import { GoToDateModal } from './components/modals/GoToDateModal';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useReplayLoop } from './hooks/useReplayLoop';
 import { useTradingStore } from './store/useTradingStore';
@@ -75,6 +76,7 @@ export function App() {
       <ReplayToolbar />
 
       {/* Modals & Toasts */}
+      <GoToDateModal />
       <CsvUploadModal />
       <SettingsModal />
       <ToastStack />

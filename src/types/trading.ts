@@ -299,8 +299,10 @@ export interface ReplayState {
   cursorTime: number | null;
   /** Base-timeframe candle index at the replay cursor */
   cursorIndex: number;
-  /** Playback speed in base candles per second */
+  /** Playback speed in steps per second */
   speed: ReplaySpeed;
+  /** Advance by 1 chart timeframe candle or 1 underlying base bar */
+  stepMode: 'timeframe' | 'base';
   /** Whether user is currently selecting a cut point with the scissors tool */
   selectingCut: boolean;
 }

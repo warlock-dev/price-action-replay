@@ -68,7 +68,7 @@ export const PositionLinesOverlay: React.FC<PositionLinesOverlayProps> = ({
         const stage = document.getElementById('pa-chart-stage');
         if (!stage) return;
         const rect = stage.getBoundingClientRect();
-        const localY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+        const localY = Math.max(0, Math.min(chart?.paneSize().height || rect.height, e.clientY - rect.top));
         const price = series.coordinateToPrice(localY);
         if (price !== null && Number.isFinite(price)) {
           const rounded = Number(price.toFixed(precision));
@@ -105,14 +105,15 @@ export const PositionLinesOverlay: React.FC<PositionLinesOverlayProps> = ({
     return null;
   }
 
-  const priceAxisWidth = 72;
-  const lineRight = Math.max(0, chartWidth - priceAxisWidth);
+  const pane = chart.paneSize();
+  const lineRight = Math.max(0, pane.width || chartWidth - 74);
+  const plotH = Math.max(0, pane.height || chartHeight - 28);
 
   const pendingOrders = orders.filter((o) => o.status === 'pending');
 
   const getY = (price: number): number | null => {
     const y = series.priceToCoordinate(price);
-    if (y === null || !Number.isFinite(y) || y < -20 || y > chartHeight + 20) return null;
+    if (y === null || !Number.isFinite(y) || y < 0 || y > plotH) return null;
     return y;
   };
 

@@ -134,7 +134,7 @@ export const DrawingPropertiesBar: React.FC = () => {
           />
 
           <button
-            title="Extend Right (Infinite Ray)"
+            title="Extend Right (project zone to right edge of chart)"
             onClick={() => update({ extendRight: !drawing.extendRight } as Partial<RectangleDrawing>)}
             className={`px-1.5 py-0.5 rounded flex items-center gap-1 text-[11px] transition-colors ${
               drawing.extendRight
@@ -143,8 +143,22 @@ export const DrawingPropertiesBar: React.FC = () => {
             }`}
           >
             <ArrowRightToLine className="w-3.5 h-3.5" />
-            <span>Ext</span>
+            <span>Extend →</span>
           </button>
+
+          <select
+            title="Label Position"
+            value={drawing.labelPosition}
+            onChange={(e) =>
+              update({ labelPosition: e.target.value as RectangleDrawing['labelPosition'] } as Partial<RectangleDrawing>)
+            }
+            className="bg-[#131722] border border-[#2a2e39] rounded px-1 py-0.5 text-[10px] text-[#d1d4dc] outline-none"
+          >
+            <option value="top-left">Top-L</option>
+            <option value="center">Center</option>
+            <option value="top-right">Top-R</option>
+            <option value="bottom-left">Bot-L</option>
+          </select>
         </>
       )}
 

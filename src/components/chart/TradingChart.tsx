@@ -47,6 +47,7 @@ export const TradingChart: React.FC = () => {
   const timeframe = useTradingStore((s) => s.timeframe);
   const timezone = useTradingStore((s) => s.timezone);
   const resetChartToken = useTradingStore((s) => s.resetChartToken);
+  const jumpChartToken = useTradingStore((s) => s.jumpChartToken);
   const replay = useTradingStore((s) => s.replay);
 
   // Initialize lightweight-charts instance once
@@ -312,6 +313,18 @@ export const TradingChart: React.FC = () => {
       to: displayCandles.length + 14,
     });
   }, [resetChartToken, displayCandles.length]);
+
+  // Smoothly focus chart onto the cutoff candle whenever user jumps via Go to Date / Cut / Exit Replay
+  useEffect(() => {
+    if (jumpChartToken === 0 || !chartRef.current || displayCandles.length === 0) return;
+    chartRef.current.priceScale('right').applyOptions({ autoScale: true });
+    setAutoScale(true);
+    const visibleCount = Math.min(displayCandles.length, 120);
+    chartRef.current.timeScale().setVisibleLogicalRange({
+      from: Math.max(0, displayCandles.length - visibleCount),
+      to: displayCandles.length + 18,
+    });
+  }, [jumpChartToken]);
 
   const toggleAutoScale = () => {
     const next = !autoScale;

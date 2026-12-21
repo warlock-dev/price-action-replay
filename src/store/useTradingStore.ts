@@ -79,6 +79,7 @@ function createInitialReplayState(candles: Candle[]): ReplayState {
     cursorTime: candles[lastIdx]?.time ?? null,
     cursorIndex: lastIdx,
     speed: 2,
+    stepMode: 'timeframe',
     selectingCut: false,
   };
 }
@@ -118,8 +119,10 @@ export interface TradingStore {
   orderTicketOpen: boolean;
   csvModalOpen: boolean;
   settingsModalOpen: boolean;
+  goToDateOpen: boolean;
   toasts: ToastMessage[];
   resetChartToken: number;
+  jumpChartToken: number;
 
   // --- Actions ---
   hydratePersistedDataset: () => Promise<void>;
@@ -146,11 +149,13 @@ export interface TradingStore {
   // Replay actions
   enterCutMode: () => void;
   cancelCutMode: () => void;
-  startReplayAtTime: (time: number) => void;
+  startReplayAtTime: (time: number, autoPlay?: boolean) => void;
+  startReplayAtIndex: (index: number, autoPlay?: boolean) => void;
   exitReplay: () => void;
   togglePlayPause: () => void;
   setReplayPlaying: (playing: boolean) => void;
   setReplaySpeed: (speed: ReplaySpeed) => void;
+  setReplayStepMode: (mode: 'timeframe' | 'base') => void;
   stepForward: (steps?: number) => void;
   stepBackward: () => void;
 
@@ -188,6 +193,7 @@ export interface TradingStore {
   setOrderTicketOpen: (open: boolean) => void;
   setCsvModalOpen: (open: boolean) => void;
   setSettingsModalOpen: (open: boolean) => void;
+  setGoToDateOpen: (open: boolean) => void;
   pushToast: (message: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
 }
@@ -197,8 +203,8 @@ export const useTradingStore = create<TradingStore>()(
     (set, get) => ({
       datasetMeta: initialDemo.meta,
       baseCandles: initialDemo.candles,
-      displayCandles: resampleCandles(initialDemo.candles, initialDemo.meta.baseTimeframe, '5m'),
-      timeframe: '5m',
+      displayCandles: resampleCandles(initialDemo.candles, initialDemo.meta.baseTimeframe, '1H'),
+      timeframe: '1H',
       timezone: 'LOCAL',
       hydratingDataset: false,
 
@@ -231,16 +237,34 @@ export const useTradingStore = create<TradingStore>()(
       orderTicketOpen: true,
       csvModalOpen: false,
       settingsModalOpen: false,
+      goToDateOpen: false,
       toasts: [],
       resetChartToken: 0,
+      jumpChartToken: 0,
 
       hydratePersistedDataset: async () => {
         const state = get();
         if (state.datasetMeta.source === 'demo') {
-          // Ensure displayCandles match current persisted timeframe & replay cutoff
+          // Ensure stale cached demo IDs upgrade cleanly to latest 6.5-month dataset
+          if (state.datasetMeta.id !== initialDemo.meta.id) {
+            set({
+              datasetMeta: initialDemo.meta,
+              baseCandles: initialDemo.candles,
+              timeframe: '1H',
+              displayCandles: resampleCandles(initialDemo.candles, initialDemo.meta.baseTimeframe, '1H'),
+              replay: createInitialReplayState(initialDemo.candles),
+            });
+            return;
+          }
+          const validTfs = getAvailableTimeframes(initialDemo.meta.baseTimeframe);
+          const tf = validTfs.includes(state.timeframe) ? state.timeframe : '1H';
           const cutoff = state.replay.active ? state.replay.cursorTime : null;
-          const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, state.timeframe, cutoff);
-          set({ displayCandles: display });
+          const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, tf, cutoff);
+          set({
+            timeframe: tf,
+            displayCandles: display,
+            replay: { ...state.replay, stepMode: state.replay.stepMode ?? 'timeframe', isPlaying: false },
+          });
           return;
         }
         set({ hydratingDataset: true });
@@ -455,28 +479,41 @@ export const useTradingStore = create<TradingStore>()(
           replay: { ...s.replay, selectingCut: false },
         })),
 
-      startReplayAtTime: (time) => {
+      startReplayAtTime: (time, autoPlay = false) => {
         const state = get();
         const idx = Math.max(0, findLastIndexAtOrBefore(state.baseCandles, time));
+        state.startReplayAtIndex(idx, autoPlay);
+      },
+
+      startReplayAtIndex: (rawIdx, autoPlay = false) => {
+        const state = get();
+        const maxIdx = Math.max(0, state.baseCandles.length - 1);
+        const idx = Math.max(0, Math.min(maxIdx, rawIdx));
         const cutoff = state.baseCandles[idx].time;
         const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, state.timeframe, cutoff);
         replayUndoStack = [];
         const marked = markToMarket(state.account, state.positions, state.baseCandles[idx].close);
-        set({
+        set((s) => ({
           activeTool: 'cursor',
           displayCandles: display,
           account: marked.account,
           positions: marked.positions,
+          goToDateOpen: false,
+          jumpChartToken: s.jumpChartToken + 1,
           replay: {
             ...state.replay,
             active: true,
-            isPlaying: false,
+            isPlaying: autoPlay && idx < maxIdx,
             selectingCut: false,
             cursorIndex: idx,
             cursorTime: cutoff,
           },
-        });
-        state.pushToast(`Replay started at bar #${idx + 1} (${state.timeframe})`, 'info');
+        }));
+        const d = new Date(cutoff * 1000);
+        state.pushToast(
+          `Replay set to ${d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} ${d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}`,
+          'info'
+        );
       },
 
       exitReplay: () => {
@@ -486,11 +523,12 @@ export const useTradingStore = create<TradingStore>()(
         const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, state.timeframe, null);
         const lastClose = state.baseCandles[lastIdx]?.close ?? 0;
         const marked = markToMarket(state.account, state.positions, lastClose);
-        set({
+        set((s) => ({
           displayCandles: display,
           account: marked.account,
           positions: marked.positions,
           activeTool: state.activeTool === 'cut' ? 'cursor' : state.activeTool,
+          jumpChartToken: s.jumpChartToken + 1,
           replay: {
             ...state.replay,
             active: false,
@@ -499,7 +537,7 @@ export const useTradingStore = create<TradingStore>()(
             cursorIndex: lastIdx,
             cursorTime: state.baseCandles[lastIdx]?.time ?? null,
           },
-        });
+        }));
         state.pushToast('Exited Bar Replay mode', 'info');
       },
 
@@ -519,6 +557,7 @@ export const useTradingStore = create<TradingStore>()(
 
       setReplayPlaying: (playing) => set((s) => ({ replay: { ...s.replay, isPlaying: playing } })),
       setReplaySpeed: (speed) => set((s) => ({ replay: { ...s.replay, speed } })),
+      setReplayStepMode: (stepMode) => set((s) => ({ replay: { ...s.replay, stepMode } })),
 
       stepForward: (steps = 1) => {
         const state = get();
@@ -539,9 +578,16 @@ export const useTradingStore = create<TradingStore>()(
         const collectedEvents: string[] = [];
         const collectedTones: ToastMessage['tone'][] = [];
 
-        const targetSteps = Math.min(steps, maxIdx - curIdx);
-        for (let s = 0; s < targetSteps; s++) {
-          // Record snapshot for step-back review before advancing
+        // In 'timeframe' step mode, advance to the end of the next chart candle
+        // while STILL executing SL/TP/Limit checks on every underlying base candle!
+        const tfMap: Record<string, number> = { '1m': 60, '5m': 300, '15m': 900, '45m': 2700, '1H': 3600, '4H': 14400, '1D': 86400 };
+        const baseSec = tfMap[state.datasetMeta.baseTimeframe] ?? 300;
+        const tfSec = tfMap[state.timeframe] ?? baseSec;
+        const useTfStep = state.replay.stepMode === 'timeframe' && tfSec > baseSec;
+
+        let baseStepsToRun = Math.min(steps, maxIdx - curIdx);
+        if (useTfStep) {
+          // Record single undo snapshot for the whole timeframe candle step
           replayUndoStack.push({
             cursorIndex: curIdx,
             cursorTime: state.baseCandles[curIdx].time,
@@ -551,8 +597,37 @@ export const useTradingStore = create<TradingStore>()(
             closedTrades,
             equityCurve,
           });
-          if (replayUndoStack.length > MAX_REPLAY_UNDO) {
-            replayUndoStack.shift();
+          if (replayUndoStack.length > MAX_REPLAY_UNDO) replayUndoStack.shift();
+
+          let tfCompleted = 0;
+          let probe = curIdx;
+          while (probe < maxIdx && tfCompleted < steps) {
+            const curBucket = Math.floor(state.baseCandles[probe].time / tfSec);
+            probe += 1;
+            const nextBucket = Math.floor(state.baseCandles[probe].time / tfSec);
+            if (nextBucket !== curBucket) {
+              // Advance through this newly started candle until its last sub-bar or next bucket
+              while (probe + 1 <= maxIdx && Math.floor(state.baseCandles[probe + 1].time / tfSec) === nextBucket) {
+                probe += 1;
+              }
+              tfCompleted += 1;
+            }
+          }
+          baseStepsToRun = probe - curIdx;
+        }
+
+        for (let s = 0; s < baseStepsToRun; s++) {
+          if (!useTfStep) {
+            replayUndoStack.push({
+              cursorIndex: curIdx,
+              cursorTime: state.baseCandles[curIdx].time,
+              account,
+              positions,
+              orders,
+              closedTrades,
+              equityCurve,
+            });
+            if (replayUndoStack.length > MAX_REPLAY_UNDO) replayUndoStack.shift();
           }
 
           curIdx += 1;
@@ -884,6 +959,7 @@ export const useTradingStore = create<TradingStore>()(
       setOrderTicketOpen: (open) => set({ orderTicketOpen: open }),
       setCsvModalOpen: (open) => set({ csvModalOpen: open }),
       setSettingsModalOpen: (open) => set({ settingsModalOpen: open }),
+      setGoToDateOpen: (open) => set({ goToDateOpen: open }),
 
       pushToast: (message, tone = 'info') => {
         const id = createId('toast');
@@ -901,7 +977,7 @@ export const useTradingStore = create<TradingStore>()(
         })),
     }),
     {
-      name: 'pa-replay-state-v1',
+      name: 'pa-replay-state-v2',
       storage: createJSONStorage(() => localStorage),
       partialize: (state) => ({
         datasetMeta: state.datasetMeta,

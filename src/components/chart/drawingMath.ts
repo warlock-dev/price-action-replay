@@ -15,8 +15,14 @@ export interface ChartCoordContext {
   series: ISeriesApi<'Candlestick'>;
   candles: Candle[];
   timeframe: Timeframe;
-  width: number;
-  height: number;
+  /** Exact candlestick plot width excluding right price scale */
+  plotW: number;
+  /** Exact candlestick plot height excluding bottom time scale */
+  plotH: number;
+  /** Full canvas container width including right price scale */
+  totalW: number;
+  /** Full canvas container height including bottom time scale */
+  totalH: number;
 }
 
 export interface HandleDescriptor {
@@ -27,64 +33,50 @@ export interface HandleDescriptor {
 }
 
 /**
- * Pixel-accurate mapping from Unix timestamp (seconds UTC) to canvas X coordinate.
- * Works seamlessly when:
- * - timestamp matches an exact candle
- * - timestamp sits between two candles after switching timeframes
- * - timestamp lies before the first candle or projects into future candles
+ * Pixel-accurate mapping from Unix timestamp (seconds UTC) to plot X coordinate.
+ * Works seamlessly across exact matches, resampled timeframes, and future projection.
  */
 export function timeToX(ctx: ChartCoordContext, time: number): number | null {
   const { chart, candles, timeframe } = ctx;
   const ts = chart.timeScale();
-
   if (candles.length === 0) return null;
 
-  // Exact match fast path
   const direct = ts.timeToCoordinate(time as Time);
   if (direct !== null && Number.isFinite(direct)) return direct;
 
   const first = candles[0];
   const last = candles[candles.length - 1];
   const tfSec = TIMEFRAME_SECONDS[timeframe];
+  const barSpacing = ts.options().barSpacing || 8;
 
-  // Before first visible candle: extrapolate left from logical 0
   if (time < first.time) {
     const x0 = ts.logicalToCoordinate(0 as Logical);
     if (x0 === null) return null;
-    const barSpacing = ts.options().barSpacing || 8;
-    const barsBefore = (first.time - time) / tfSec;
-    return x0 - barsBefore * barSpacing;
+    return x0 - ((first.time - time) / tfSec) * barSpacing;
   }
 
-  // After last visible candle: extrapolate right from logical N-1
   if (time > last.time) {
     const xLast = ts.logicalToCoordinate((candles.length - 1) as Logical);
     if (xLast === null) return null;
-    const barSpacing = ts.options().barSpacing || 8;
-    const barsAfter = (time - last.time) / tfSec;
-    return xLast + barsAfter * barSpacing;
+    return xLast + ((time - last.time) / tfSec) * barSpacing;
   }
 
-  // Inside range but between bars (e.g., timeframe resampled up or weekend gap)
   const idx = findLastIndexAtOrBefore(candles, time);
   if (idx < 0) return null;
   if (idx >= candles.length - 1) {
-    const xLast = ts.logicalToCoordinate((candles.length - 1) as Logical);
-    return xLast ?? null;
+    return ts.logicalToCoordinate((candles.length - 1) as Logical) ?? null;
   }
 
   const c0 = candles[idx];
   const c1 = candles[idx + 1];
   const span = Math.max(1, c1.time - c0.time);
   const frac = (time - c0.time) / span;
-  const logical = (idx + frac) as Logical;
-  const coord = ts.logicalToCoordinate(logical);
+  const coord = ts.logicalToCoordinate((idx + frac) as Logical);
   return coord !== null && Number.isFinite(coord) ? coord : null;
 }
 
 /**
- * Pixel-accurate mapping from canvas X coordinate to Unix timestamp (seconds UTC).
- * Supports projecting timestamps into future empty space on the right.
+ * Pixel-accurate mapping from plot X coordinate to Unix timestamp (seconds UTC).
  */
 export function xToTime(ctx: ChartCoordContext, x: number): number | null {
   const { chart, candles, timeframe } = ctx;
@@ -102,8 +94,7 @@ export function xToTime(ctx: ChartCoordContext, x: number): number | null {
     const xLast = ts.logicalToCoordinate(lastIdx as Logical);
     const barSpacing = ts.options().barSpacing || 8;
     if (xLast === null) return candles[lastIdx].time;
-    const deltaBars = Math.round((x - xLast) / barSpacing);
-    return candles[lastIdx].time + deltaBars * tfSec;
+    return candles[lastIdx].time + Math.round((x - xLast) / barSpacing) * tfSec;
   }
 
   const rounded = Math.round(logical);
@@ -113,8 +104,7 @@ export function xToTime(ctx: ChartCoordContext, x: number): number | null {
   if (rounded < 0) {
     return candles[0].time + rounded * tfSec;
   }
-  const extra = rounded - (candles.length - 1);
-  return candles[candles.length - 1].time + extra * tfSec;
+  return candles[candles.length - 1].time + (rounded - (candles.length - 1)) * tfSec;
 }
 
 export function priceToY(ctx: ChartCoordContext, price: number): number | null {
@@ -123,7 +113,8 @@ export function priceToY(ctx: ChartCoordContext, price: number): number | null {
 }
 
 export function yToPrice(ctx: ChartCoordContext, y: number): number | null {
-  const p = ctx.series.coordinateToPrice(y);
+  const clampedY = Math.max(0, Math.min(ctx.plotH, y));
+  const p = ctx.series.coordinateToPrice(clampedY);
   return p !== null && Number.isFinite(p) ? p : null;
 }
 
@@ -134,17 +125,19 @@ export interface SnapResult {
 }
 
 /**
- * Magnet Mode: snap anchor point to nearest OHLC wick or body of the nearest candle.
+ * Magnet Mode: snap anchor point to nearest OHLC wick or body within `thresholdPx`.
  */
 export function snapAnchorToOhlc(
   ctx: ChartCoordContext,
   x: number,
   y: number,
   enabled: boolean,
-  thresholdPx = 28
+  thresholdPx = 16
 ): SnapResult | null {
-  const rawTime = xToTime(ctx, x);
-  const rawPrice = yToPrice(ctx, y);
+  const clampedX = Math.max(0, Math.min(ctx.plotW, x));
+  const clampedY = Math.max(0, Math.min(ctx.plotH, y));
+  const rawTime = xToTime(ctx, clampedX);
+  const rawPrice = yToPrice(ctx, clampedY);
   if (rawTime === null || rawPrice === null) return null;
 
   if (!enabled || ctx.candles.length === 0) {
@@ -156,7 +149,7 @@ export function snapAnchorToOhlc(
 
   const candle = ctx.candles[idx];
   const candleX = timeToX(ctx, candle.time);
-  if (candleX === null || Math.abs(candleX - x) > 48) {
+  if (candleX === null || Math.abs(candleX - clampedX) > 26) {
     return { anchor: { time: rawTime, price: rawPrice }, snapped: false };
   }
 
@@ -171,7 +164,7 @@ export function snapAnchorToOhlc(
   for (const c of candidates) {
     const cy = priceToY(ctx, c.price);
     if (cy === null) continue;
-    const dist = Math.abs(cy - y);
+    const dist = Math.abs(cy - clampedY);
     if (dist <= thresholdPx && (!best || dist < best.dist)) {
       best = { price: c.price, label: c.label, dist };
     }
@@ -189,14 +182,14 @@ export function snapAnchorToOhlc(
 }
 
 /**
- * Returns draggable anchor handles in pixel coordinates for a drawing.
+ * Returns draggable anchor handles in pixel coordinates strictly inside the plot area.
  */
 export function getDrawingHandles(ctx: ChartCoordContext, d: DrawingObject): HandleDescriptor[] {
   switch (d.type) {
     case 'hline': {
       const y = priceToY(ctx, d.price);
-      if (y === null) return [];
-      return [{ id: 'price', x: ctx.width * 0.5, y, cursor: 'ns-resize' }];
+      if (y === null || y < 0 || y > ctx.plotH) return [];
+      return [{ id: 'price', x: ctx.plotW * 0.5, y, cursor: 'ns-resize' }];
     }
     case 'hray': {
       const x = timeToX(ctx, d.anchor.time);
@@ -221,12 +214,31 @@ export function getDrawingHandles(ctx: ChartCoordContext, d: DrawingObject): Han
       const x2 = timeToX(ctx, d.end.time);
       const y2 = priceToY(ctx, d.end.price);
       if (x1 === null || y1 === null || x2 === null || y2 === null) return [];
-      return [
-        { id: 'nw', x: Math.min(x1, x2), y: Math.min(y1, y2), cursor: 'nwse-resize' },
-        { id: 'ne', x: Math.max(x1, x2), y: Math.min(y1, y2), cursor: 'nesw-resize' },
-        { id: 'sw', x: Math.min(x1, x2), y: Math.max(y1, y2), cursor: 'nesw-resize' },
-        { id: 'se', x: Math.max(x1, x2), y: Math.max(y1, y2), cursor: 'nwse-resize' },
+      const left = Math.min(x1, x2);
+      const right = Math.max(x1, x2);
+      const top = Math.min(y1, y2);
+      const bottom = Math.max(y1, y2);
+      const midX = (left + right) / 2;
+      const midY = (top + bottom) / 2;
+      const handles: HandleDescriptor[] = [
+        { id: 'nw', x: left, y: top, cursor: 'nwse-resize' },
+        { id: 'ne', x: right, y: top, cursor: 'nesw-resize' },
+        { id: 'sw', x: left, y: bottom, cursor: 'nesw-resize' },
+        { id: 'se', x: right, y: bottom, cursor: 'nwse-resize' },
       ];
+      if (right - left > 40) {
+        handles.push(
+          { id: 'n', x: midX, y: top, cursor: 'ns-resize' },
+          { id: 's', x: midX, y: bottom, cursor: 'ns-resize' }
+        );
+      }
+      if (bottom - top > 28) {
+        handles.push(
+          { id: 'w', x: left, y: midY, cursor: 'ew-resize' },
+          { id: 'e', x: right, y: midY, cursor: 'ew-resize' }
+        );
+      }
+      return handles;
     }
     case 'longPosition':
     case 'shortPosition': {
@@ -236,7 +248,9 @@ export function getDrawingHandles(ctx: ChartCoordContext, d: DrawingObject): Han
       const ySL = priceToY(ctx, d.stopLoss);
       const yTP = priceToY(ctx, d.takeProfit);
       if (x1 === null || x2 === null || yE === null || ySL === null || yTP === null) return [];
-      const midX = (x1 + x2) / 2;
+      const left = Math.min(x1, x2);
+      const right = Math.max(x1, x2);
+      const midX = (left + right) / 2;
       return [
         { id: 'entry', x: x1, y: yE, cursor: 'move' },
         { id: 'width', x: x2, y: yE, cursor: 'ew-resize' },
@@ -247,7 +261,12 @@ export function getDrawingHandles(ctx: ChartCoordContext, d: DrawingObject): Han
   }
 }
 
-export function hitTestHandle(handles: HandleDescriptor[], x: number, y: number, radius = 9): HandleDescriptor | null {
+export function hitTestHandle(
+  handles: HandleDescriptor[],
+  x: number,
+  y: number,
+  radius = 9
+): HandleDescriptor | null {
   for (const h of handles) {
     if (Math.hypot(h.x - x, h.y - y) <= radius) return h;
   }
@@ -272,10 +291,16 @@ function distToSegment(
 }
 
 /**
- * Hit-test drawing body (in reverse z-order so top drawings select first).
+ * Hit-test drawing strictly inside the candlestick plot pane (excludes axes).
  */
-export function hitTestDrawing(ctx: ChartCoordContext, d: DrawingObject, x: number, y: number): boolean {
+export function hitTestDrawing(
+  ctx: ChartCoordContext,
+  d: DrawingObject,
+  x: number,
+  y: number
+): boolean {
   if (d.hidden) return false;
+  if (x < 0 || y < 0 || x > ctx.plotW || y > ctx.plotH) return false;
 
   switch (d.type) {
     case 'hline': {
@@ -299,16 +324,23 @@ export function hitTestDrawing(ctx: ChartCoordContext, d: DrawingObject, x: numb
         const dy = y2 - y1;
         if (Math.abs(dx) > 0.001) {
           const slope = dy / dx;
-          if (d.extendRight && x2 > x1) {
-            y2 = y1 + slope * (ctx.width - x1);
-            x2 = ctx.width;
-          } else if (d.extendRight && x1 > x2) {
-            y1 = y2 + slope * (ctx.width - x2);
-            x1 = ctx.width;
+          if (d.extendRight) {
+            if (x2 >= x1) {
+              y2 = y1 + slope * (ctx.plotW - x1);
+              x2 = ctx.plotW;
+            } else {
+              y1 = y2 + slope * (ctx.plotW - x2);
+              x1 = ctx.plotW;
+            }
           }
-          if (d.extendLeft && x1 < x2) {
-            y1 = y2 + slope * (0 - x2);
-            x1 = 0;
+          if (d.extendLeft) {
+            if (x1 <= x2) {
+              y1 = y2 + slope * (0 - x2);
+              x1 = 0;
+            } else {
+              y2 = y1 + slope * (0 - x1);
+              x2 = 0;
+            }
           }
         }
       }
@@ -321,7 +353,7 @@ export function hitTestDrawing(ctx: ChartCoordContext, d: DrawingObject, x: numb
       const y2 = priceToY(ctx, d.end.price);
       if (x1 === null || y1 === null || x2 === null || y2 === null) return false;
       const left = Math.min(x1, x2);
-      const right = d.extendRight ? ctx.width : Math.max(x1, x2);
+      const right = d.extendRight ? ctx.plotW : Math.max(x1, x2);
       const top = Math.min(y1, y2);
       const bottom = Math.max(y1, y2);
       return x >= left - 4 && x <= right + 4 && y >= top - 4 && y <= bottom + 4;
@@ -331,7 +363,7 @@ export function hitTestDrawing(ctx: ChartCoordContext, d: DrawingObject, x: numb
       const x2 = timeToX(ctx, d.end.time);
       if (x1 === null || x2 === null) return false;
       const left = Math.min(x1, x2);
-      const right = d.extendRight ? ctx.width : Math.max(x1, x2);
+      const right = d.extendRight ? ctx.plotW : Math.max(x1, x2);
       if (x < left - 6 || x > right + 6) return false;
       const diff = d.start.price - d.end.price;
       for (const lvl of d.levels) {

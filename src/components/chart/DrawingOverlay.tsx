@@ -40,11 +40,28 @@ interface DrawingOverlayProps {
 
 type InteractionState =
   | { mode: 'none' }
-  | { mode: 'creating'; tool: DrawingTool; start: AnchorPoint; current: AnchorPoint; startedAtPx: { x: number; y: number }; dragged: boolean }
-  | { mode: 'dragging-handle'; drawingId: string; handleId: string; snapshot: DrawingObject[]; original: DrawingObject }
-  | { mode: 'moving-drawing'; drawingId: string; startAnchor: AnchorPoint; snapshot: DrawingObject[]; original: DrawingObject };
-
-const PRICE_AXIS_WIDTH = 70;
+  | {
+      mode: 'creating';
+      tool: DrawingTool;
+      start: AnchorPoint;
+      current: AnchorPoint;
+      startedAtPx: { x: number; y: number };
+      dragged: boolean;
+    }
+  | {
+      mode: 'dragging-handle';
+      drawingId: string;
+      handleId: string;
+      snapshot: DrawingObject[];
+      original: DrawingObject;
+    }
+  | {
+      mode: 'moving-drawing';
+      drawingId: string;
+      startAnchor: AnchorPoint;
+      snapshot: DrawingObject[];
+      original: DrawingObject;
+    };
 
 function applyLineStyle(ctx2d: CanvasRenderingContext2D, style: LineStyle) {
   if (style === 'dashed') ctx2d.setLineDash([7, 5]);
@@ -77,9 +94,18 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const interactionRef = useRef<InteractionState>({ mode: 'none' });
-  const hoverRef = useRef<{ x: number; y: number; snapped?: { x: number; y: number; label: string } } | null>(null);
+  const hoverRef = useRef<{
+    x: number;
+    y: number;
+    snapped?: { x: number; y: number; label: string };
+  } | null>(null);
   const [cursorStyle, setCursorStyle] = useState<string>('default');
-  const [inlineEdit, setInlineEdit] = useState<{ id: string; x: number; y: number; value: string } | null>(null);
+  const [inlineEdit, setInlineEdit] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    value: string;
+  } | null>(null);
 
   const activeTool = useTradingStore((s) => s.activeTool);
   const hideAllDrawings = useTradingStore((s) => s.hideAllDrawings);
@@ -89,32 +115,47 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
   const displayCandles = useTradingStore((s) => s.displayCandles);
   const timeframe = useTradingStore((s) => s.timeframe);
 
+  /**
+   * Computes exact plot pane dimensions from lightweight-charts `paneSize()`.
+   * Guarantees zero drawing bleed onto the right price scale or bottom time scale.
+   */
   const getCoordCtx = useCallback((): ChartCoordContext | null => {
     if (!chart || !series || width <= 0 || height <= 0) return null;
     const state = useTradingStore.getState();
+    const pane = chart.paneSize();
+    const plotW = Math.max(0, Math.min(width, pane.width || width - 74));
+    const plotH = Math.max(0, Math.min(height, pane.height || height - 28));
     return {
       chart,
       series,
       candles: state.displayCandles,
       timeframe: state.timeframe,
-      width: Math.max(0, width - PRICE_AXIS_WIDTH),
-      height,
+      plotW,
+      plotH,
+      totalW: width,
+      totalH: height,
     };
   }, [chart, series, width, height]);
 
   const drawPricePill = (
     c2d: CanvasRenderingContext2D,
+    ctx: ChartCoordContext,
     y: number,
     price: number,
     color: string,
-    precision: number,
-    totalWidth: number
+    precision: number
   ) => {
+    if (y < 0 || y > ctx.plotH) return;
+    const axisW = Math.max(40, ctx.totalW - ctx.plotW);
     const label = formatPrice(price, precision);
     const pillH = 18;
-    const pillW = PRICE_AXIS_WIDTH - 4;
-    const x = totalWidth - PRICE_AXIS_WIDTH + 2;
+    const pillW = axisW - 4;
+    const x = ctx.plotW + 2;
+
     c2d.save();
+    c2d.beginPath();
+    c2d.rect(ctx.plotW, 0, axisW, ctx.plotH);
+    c2d.clip();
     c2d.fillStyle = color;
     drawRoundedRect(c2d, x, y - pillH / 2, pillW, pillH, 3);
     c2d.fill();
@@ -127,15 +168,21 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
   };
 
   const renderDrawingObject = useCallback(
-    (c2d: CanvasRenderingContext2D, ctx: ChartCoordContext, d: DrawingObject, isSelected: boolean) => {
+    (
+      c2d: CanvasRenderingContext2D,
+      ctx: ChartCoordContext,
+      d: DrawingObject,
+      isSelected: boolean
+    ) => {
       if (d.hidden) return;
       const state = useTradingStore.getState();
       const precision = state.datasetMeta.pricePrecision;
-      const plotW = ctx.width;
+      const { plotW, plotH } = ctx;
 
+      // Clip ALL drawing geometry strictly inside the candlestick plot pane
       c2d.save();
       c2d.beginPath();
-      c2d.rect(0, 0, plotW, ctx.height);
+      c2d.rect(0, 0, plotW, plotH);
       c2d.clip();
 
       switch (d.type) {
@@ -158,9 +205,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             c2d.fillText(d.label, 8, y - 4);
           }
           c2d.restore();
-          drawPricePill(c2d, y, d.price, d.color, precision, width);
-          c2d.save();
-          break;
+          drawPricePill(c2d, ctx, y, d.price, d.color, precision);
+          return;
         }
 
         case 'hray': {
@@ -175,7 +221,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           c2d.lineTo(plotW, Math.round(y) + 0.5);
           c2d.stroke();
           c2d.setLineDash([]);
-          // Origin dot
           c2d.fillStyle = d.color;
           c2d.beginPath();
           c2d.arc(x, y, 3, 0, Math.PI * 2);
@@ -188,9 +233,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             c2d.fillText(d.label, x + 8, y - 4);
           }
           c2d.restore();
-          drawPricePill(c2d, y, d.anchor.price, d.color, precision, width);
-          c2d.save();
-          break;
+          drawPricePill(c2d, ctx, y, d.anchor.price, d.color, precision);
+          if (isSelected && !d.locked) {
+            drawHandles(c2d, ctx, d);
+          }
+          return;
         }
 
         case 'trendline': {
@@ -236,13 +283,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           c2d.setLineDash([]);
 
           if (d.label) {
-            const mx = (x1 + x2) / 2;
-            const my = (y1 + y2) / 2;
             c2d.font = '500 11px Inter, sans-serif';
             c2d.fillStyle = d.color;
             c2d.textAlign = 'center';
             c2d.textBaseline = 'bottom';
-            c2d.fillText(d.label, mx, my - 6);
+            c2d.fillText(d.label, (x1 + x2) / 2, (y1 + y2) / 2 - 6);
           }
           break;
         }
@@ -258,37 +303,51 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           const right = d.extendRight ? plotW : Math.max(x1, x2);
           const top = Math.min(y1, y2);
           const bottom = Math.max(y1, y2);
-          const rw = Math.max(1, right - left);
-          const rh = Math.max(1, bottom - top);
+          const rw = Math.max(2, right - left);
+          const rh = Math.max(2, bottom - top);
 
           c2d.fillStyle = hexToRgba(d.fillColor, d.fillOpacity);
           c2d.fillRect(left, top, rw, rh);
 
-          c2d.strokeStyle = hexToRgba(d.borderColor, 0.85);
-          c2d.lineWidth = d.borderWidth;
-          c2d.strokeRect(left + 0.5, top + 0.5, rw - 1, rh - 1);
+          c2d.strokeStyle = hexToRgba(d.borderColor, isSelected ? 1 : 0.85);
+          c2d.lineWidth = isSelected ? d.borderWidth + 0.5 : d.borderWidth;
+          c2d.strokeRect(left + 0.5, top + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
 
-          // Equilibrium midline (50% of zone — pure price action gold!)
-          c2d.strokeStyle = hexToRgba(d.borderColor, 0.4);
-          c2d.lineWidth = 1;
-          c2d.setLineDash([4, 4]);
-          c2d.beginPath();
-          c2d.moveTo(left, (top + bottom) / 2);
-          c2d.lineTo(right, (top + bottom) / 2);
-          c2d.stroke();
-          c2d.setLineDash([]);
+          // 50% Equilibrium midline (pure price action zone midpoint)
+          if (rh >= 16) {
+            c2d.strokeStyle = hexToRgba(d.borderColor, 0.4);
+            c2d.lineWidth = 1;
+            c2d.setLineDash([4, 4]);
+            c2d.beginPath();
+            c2d.moveTo(left, Math.round((top + bottom) / 2) + 0.5);
+            c2d.lineTo(right, Math.round((top + bottom) / 2) + 0.5);
+            c2d.stroke();
+            c2d.setLineDash([]);
+          }
 
           if (d.label) {
             c2d.font = '600 11px Inter, sans-serif';
             c2d.fillStyle = d.textColor || '#e2e8f0';
-            c2d.textAlign = d.labelPosition === 'center' ? 'center' : d.labelPosition === 'top-right' ? 'right' : 'left';
-            c2d.textBaseline = d.labelPosition === 'center' ? 'middle' : d.labelPosition === 'bottom-left' ? 'bottom' : 'top';
+            c2d.textAlign =
+              d.labelPosition === 'center'
+                ? 'center'
+                : d.labelPosition === 'top-right'
+                  ? 'right'
+                  : 'left';
+            c2d.textBaseline =
+              d.labelPosition === 'center'
+                ? 'middle'
+                : d.labelPosition === 'bottom-left'
+                  ? 'bottom'
+                  : 'top';
+            const visibleRight = Math.min(right, plotW);
+            const visibleLeft = Math.max(left, 0);
             const lx =
               d.labelPosition === 'center'
-                ? left + Math.min(rw, 260) / 2
+                ? (visibleLeft + visibleRight) / 2
                 : d.labelPosition === 'top-right'
-                  ? right - 8
-                  : left + 8;
+                  ? visibleRight - 8
+                  : visibleLeft + 8;
             const ly =
               d.labelPosition === 'center'
                 ? (top + bottom) / 2
@@ -312,7 +371,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           const diff = d.start.price - d.end.price;
           const visibleLevels = d.levels.filter((l) => l.visible).sort((a, b) => a.ratio - b.ratio);
 
-          // Subtle shaded bands between consecutive visible levels
           if (d.showFill && visibleLevels.length > 1) {
             for (let i = 0; i < visibleLevels.length - 1; i++) {
               const pA = d.end.price + diff * visibleLevels[i].ratio;
@@ -325,7 +383,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             }
           }
 
-          // Diagonal anchor trend guide
           c2d.strokeStyle = 'rgba(120, 123, 134, 0.5)';
           c2d.lineWidth = 1;
           c2d.setLineDash([4, 4]);
@@ -335,7 +392,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           c2d.stroke();
           c2d.setLineDash([]);
 
-          // Horizontal ratio lines + labels
           c2d.font = '500 10.5px "JetBrains Mono", monospace';
           c2d.textBaseline = 'bottom';
           for (const lvl of visibleLevels) {
@@ -349,9 +405,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             c2d.lineTo(right, Math.round(ly) + 0.5);
             c2d.stroke();
 
-            const text = d.showPrices
-              ? `${lvl.ratio} (${formatPrice(p, precision)})`
-              : `${lvl.ratio}`;
+            const text = d.showPrices ? `${lvl.ratio} (${formatPrice(p, precision)})` : `${lvl.ratio}`;
             c2d.fillStyle = lvl.color;
             c2d.textAlign = 'left';
             c2d.fillText(text, left + 4, ly - 2);
@@ -369,21 +423,21 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           if (x1 === null || x2 === null || yE === null || ySL === null || yTP === null) break;
 
           const left = Math.min(x1, x2);
-          const rw = Math.max(40, Math.abs(x2 - x1));
+          const rw = Math.max(44, Math.abs(x2 - x1));
           const metrics = computePositionBoxMetrics(
             d,
             state.account.balance,
             state.account.defaultRiskPercent
           );
 
-          // Reward box (green)
+          // Reward box
           c2d.fillStyle = 'rgba(38, 166, 154, 0.22)';
           c2d.fillRect(left, Math.min(yE, yTP), rw, Math.abs(yTP - yE));
           c2d.strokeStyle = 'rgba(38, 166, 154, 0.85)';
           c2d.lineWidth = 1;
           c2d.strokeRect(left + 0.5, Math.min(yE, yTP) + 0.5, rw - 1, Math.abs(yTP - yE));
 
-          // Risk box (red)
+          // Risk box
           c2d.fillStyle = 'rgba(239, 83, 80, 0.22)';
           c2d.fillRect(left, Math.min(yE, ySL), rw, Math.abs(ySL - yE));
           c2d.strokeStyle = 'rgba(239, 83, 80, 0.85)';
@@ -398,31 +452,29 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           c2d.lineTo(left + rw, Math.round(yE) + 0.5);
           c2d.stroke();
 
-          // Info badges
           c2d.font = '600 10.5px "JetBrains Mono", monospace';
           const tpLabel = `TP +${metrics.rewardPoints.toFixed(precision)} | ${formatMoney(metrics.rewardAmount, state.account.currency, { signed: true, decimals: 0 })}`;
           const slLabel = `SL -${metrics.riskPoints.toFixed(precision)} | ${formatMoney(-metrics.riskAmount, state.account.currency, { signed: true, decimals: 0 })}`;
-          const rrLabel = `R:R 1:${metrics.rr.toFixed(2)}  •  Qty ${metrics.quantity}`;
+          const rrLabel = `R:R 1:${metrics.rr.toFixed(2)} • Qty ${metrics.quantity}`;
 
-          // Target label chip
           const tpW = c2d.measureText(tpLabel).width + 12;
+          const tpY = yTP < yE ? yTP + 4 : yTP - 22;
           c2d.fillStyle = 'rgba(20, 75, 70, 0.92)';
-          drawRoundedRect(c2d, left + 6, yTP < yE ? yTP + 4 : yTP - 22, tpW, 18, 3);
+          drawRoundedRect(c2d, left + 6, tpY, tpW, 18, 3);
           c2d.fill();
           c2d.fillStyle = '#5eead4';
           c2d.textAlign = 'left';
           c2d.textBaseline = 'middle';
-          c2d.fillText(tpLabel, left + 12, (yTP < yE ? yTP + 4 : yTP - 22) + 9.5);
+          c2d.fillText(tpLabel, left + 12, tpY + 9.5);
 
-          // Stop label chip
           const slW = c2d.measureText(slLabel).width + 12;
+          const slY = ySL > yE ? ySL - 22 : ySL + 4;
           c2d.fillStyle = 'rgba(95, 29, 28, 0.92)';
-          drawRoundedRect(c2d, left + 6, ySL > yE ? ySL - 22 : ySL + 4, slW, 18, 3);
+          drawRoundedRect(c2d, left + 6, slY, slW, 18, 3);
           c2d.fill();
           c2d.fillStyle = '#fca5a5';
-          c2d.fillText(slLabel, left + 12, (ySL > yE ? ySL - 22 : ySL + 4) + 9.5);
+          c2d.fillText(slLabel, left + 12, slY + 9.5);
 
-          // Center R:R pill right on entry
           const rrW = c2d.measureText(rrLabel).width + 14;
           const rrX = left + Math.max(4, (rw - rrW) / 2);
           c2d.fillStyle = '#1e222d';
@@ -440,24 +492,34 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
 
       c2d.restore();
 
-      // Render crisp TradingView anchor handles when selected
       if (isSelected && !d.locked) {
-        const handles = getDrawingHandles(ctx, d);
-        for (const h of handles) {
-          c2d.save();
-          c2d.fillStyle = '#131722';
-          c2d.strokeStyle = '#2962ff';
-          c2d.lineWidth = 2;
-          c2d.beginPath();
-          c2d.arc(h.x, h.y, 4.5, 0, Math.PI * 2);
-          c2d.fill();
-          c2d.stroke();
-          c2d.restore();
-        }
+        drawHandles(c2d, ctx, d);
       }
     },
-    [width]
+    []
   );
+
+  const drawHandles = (
+    c2d: CanvasRenderingContext2D,
+    ctx: ChartCoordContext,
+    d: DrawingObject
+  ) => {
+    const handles = getDrawingHandles(ctx, d);
+    c2d.save();
+    c2d.beginPath();
+    c2d.rect(0, 0, ctx.plotW, ctx.plotH);
+    c2d.clip();
+    for (const h of handles) {
+      c2d.fillStyle = '#131722';
+      c2d.strokeStyle = '#2962ff';
+      c2d.lineWidth = 2;
+      c2d.beginPath();
+      c2d.arc(h.x, h.y, 4.5, 0, Math.PI * 2);
+      c2d.fill();
+      c2d.stroke();
+    }
+    c2d.restore();
+  };
 
   const buildTempDrawing = useCallback(
     (tool: DrawingTool, start: AnchorPoint, end: AnchorPoint): DrawingObject | null => {
@@ -478,12 +540,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             start,
             end,
             fillColor: '#2962ff',
-            fillOpacity: 0.18,
-            borderColor: '#2962ff',
+            fillOpacity: 0.2,
+            borderColor: '#5b8cff',
             borderWidth: 1,
-            extendRight: true,
+            extendRight: false, // Stays strictly where drawn — toggle Extend → in toolbar!
             labelPosition: 'top-left',
-            textColor: '#d1d4dc',
+            textColor: '#e2e8f0',
           } as RectangleDrawing;
         case 'trendline':
           return {
@@ -504,7 +566,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             start,
             end,
             levels: DEFAULT_FIB_LEVELS.map((l) => ({ ...l })),
-            extendRight: true,
+            extendRight: false,
             showPrices: true,
             showFill: true,
             lineWidth: 1,
@@ -512,10 +574,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
         case 'longPosition':
         case 'shortPosition': {
           const isLong = tool === 'longPosition';
-          const priceSpan = Math.max(Math.abs(end.price - start.price), start.price * 0.0012);
+          const rawDelta = Math.abs(end.price - start.price);
+          const span = Math.max(rawDelta, start.price * 0.002);
           const endTime = Math.max(end.time, start.time + tfSec * 12);
-          const stopLoss = isLong ? start.price - priceSpan * 0.5 : start.price + priceSpan * 0.5;
-          const takeProfit = isLong ? start.price + priceSpan : start.price - priceSpan;
+          const stopLoss = isLong ? start.price - span * 0.5 : start.price + span * 0.5;
+          const takeProfit = isLong ? start.price + span : start.price - span;
           return {
             ...base,
             type: tool,
@@ -533,16 +596,17 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     []
   );
 
-  // Main high-DPI canvas render frame
   const renderFrame = useCallback(() => {
     const canvas = canvasRef.current;
     const coordCtx = getCoordCtx();
     if (!canvas || !coordCtx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
 
     const c2d = canvas.getContext('2d');
@@ -564,59 +628,63 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     const inter = interactionRef.current;
     if (inter.mode === 'creating') {
       const temp = buildTempDrawing(inter.tool, inter.start, inter.current);
-      if (temp) {
-        renderDrawingObject(c2d, coordCtx, temp, true);
-      }
+      if (temp) renderDrawingObject(c2d, coordCtx, temp, true);
     }
 
-    // 3. Replay Cut Tool vertical scissors line + masked right shade
+    // 3. Replay Cut Tool vertical scissors preview strictly inside plot pane
     if (state.replay.selectingCut && hoverRef.current) {
-      const hx = Math.min(coordCtx.width, Math.max(0, hoverRef.current.x));
+      const hx = Math.min(coordCtx.plotW, Math.max(0, hoverRef.current.x));
       c2d.save();
+      c2d.beginPath();
+      c2d.rect(0, 0, coordCtx.plotW, coordCtx.plotH);
+      c2d.clip();
+
       c2d.fillStyle = 'rgba(19, 23, 34, 0.58)';
-      c2d.fillRect(hx, 0, coordCtx.width - hx, height);
+      c2d.fillRect(hx, 0, coordCtx.plotW - hx, coordCtx.plotH);
       c2d.strokeStyle = '#2962ff';
       c2d.lineWidth = 2;
       c2d.setLineDash([5, 4]);
       c2d.beginPath();
       c2d.moveTo(hx, 0);
-      c2d.lineTo(hx, height);
+      c2d.lineTo(hx, coordCtx.plotH);
       c2d.stroke();
       c2d.setLineDash([]);
 
-      // Small "Cut here" pill badge
-      const txt = 'Click to start replay';
+      const txt = 'Click to cut & start replay';
       c2d.font = '600 11px Inter, sans-serif';
       const tw = c2d.measureText(txt).width + 16;
-      const bx = hx + tw + 12 > coordCtx.width ? hx - tw - 8 : hx + 8;
+      const bx = hx + tw + 12 > coordCtx.plotW ? hx - tw - 8 : hx + 8;
       c2d.fillStyle = '#2962ff';
-      drawRoundedRect(c2d, bx, 16, tw, 24, 4);
+      drawRoundedRect(c2d, bx, 18, tw, 24, 4);
       c2d.fill();
       c2d.fillStyle = '#ffffff';
       c2d.textAlign = 'left';
       c2d.textBaseline = 'middle';
-      c2d.fillText(txt, bx + 8, 28.5);
+      c2d.fillText(txt, bx + 8, 30.5);
       c2d.restore();
     }
 
-    // 4. Magnet snap ring indicator
+    // 4. Magnet snap ring indicator (strictly inside plot pane)
     if (
       hoverRef.current?.snapped &&
       state.activeTool !== 'cursor' &&
       state.activeTool !== 'crosshair' &&
-      state.activeTool !== 'cut'
+      state.activeTool !== 'cut' &&
+      state.activeTool !== 'rectangle'
     ) {
       const { x, y, label } = hoverRef.current.snapped;
-      c2d.save();
-      c2d.strokeStyle = '#f59e0b';
-      c2d.lineWidth = 1.5;
-      c2d.beginPath();
-      c2d.arc(x, y, 6, 0, Math.PI * 2);
-      c2d.stroke();
-      c2d.fillStyle = '#f59e0b';
-      c2d.font = '700 9px "JetBrains Mono", monospace';
-      c2d.fillText(label, x + 9, y - 6);
-      c2d.restore();
+      if (x >= 0 && x <= coordCtx.plotW && y >= 0 && y <= coordCtx.plotH) {
+        c2d.save();
+        c2d.strokeStyle = '#f59e0b';
+        c2d.lineWidth = 1.5;
+        c2d.beginPath();
+        c2d.arc(x, y, 5.5, 0, Math.PI * 2);
+        c2d.stroke();
+        c2d.fillStyle = '#f59e0b';
+        c2d.font = '700 9px "JetBrains Mono", monospace';
+        c2d.fillText(label, x + 8, y - 5);
+        c2d.restore();
+      }
     }
   }, [getCoordCtx, width, height, renderDrawingObject, buildTempDrawing]);
 
@@ -628,11 +696,30 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     });
   }, [renderFrame]);
 
-  // Re-render whenever chart pans/zooms or store state affecting drawings changes
+  // Clear stuck creation previews when switching back to cursor / pressing Escape
+  useEffect(() => {
+    if (activeTool === 'cursor' && interactionRef.current.mode === 'creating') {
+      interactionRef.current = { mode: 'none' };
+      scheduleRender();
+    }
+  }, [activeTool, scheduleRender]);
+
+  // Re-render when drawings, candles, timeframe, or sizes change
   useEffect(() => {
     scheduleRender();
-  }, [drawings, selectedDrawingId, displayCandles, timeframe, hideAllDrawings, selectingCut, width, height, scheduleRender]);
+  }, [
+    drawings,
+    selectedDrawingId,
+    displayCandles,
+    timeframe,
+    hideAllDrawings,
+    selectingCut,
+    width,
+    height,
+    scheduleRender,
+  ]);
 
+  // Subscribe to chart pan/zoom
   useEffect(() => {
     if (!chart) return;
     const ts = chart.timeScale();
@@ -646,64 +733,289 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     };
   }, [chart, scheduleRender]);
 
-  // Re-render also on vertical price axis drag inside underlying canvas
-  useEffect(() => {
-    const onGlobalMove = (e: MouseEvent) => {
-      if (e.buttons === 1) scheduleRender();
-    };
-    window.addEventListener('mousemove', onGlobalMove);
-    return () => window.removeEventListener('mousemove', onGlobalMove);
-  }, [scheduleRender]);
-
-  const getLocalCoords = (e: React.PointerEvent | React.MouseEvent) => {
+  const getLocalCoordsFromClient = useCallback((clientX: number, clientY: number) => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  };
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }, []);
 
-  const commitCreatedDrawing = (tool: DrawingTool, start: AnchorPoint, end: AnchorPoint) => {
-    const temp = buildTempDrawing(tool, start, end);
-    if (!temp) return;
-    const finalDrawing: DrawingObject = {
-      ...temp,
-      id: createId('drw'),
-      createdAt: Date.now(),
-      zIndex: useTradingStore.getState().drawings.length + 1,
+  const commitCreatedDrawing = useCallback(
+    (tool: DrawingTool, start: AnchorPoint, end: AnchorPoint) => {
+      const temp = buildTempDrawing(tool, start, end);
+      if (!temp) return;
+      const finalDrawing: DrawingObject = {
+        ...temp,
+        id: createId('drw'),
+        createdAt: Date.now(),
+        zIndex: useTradingStore.getState().drawings.length + 1,
+      };
+      useTradingStore.getState().addDrawing(finalDrawing);
+    },
+    [buildTempDrawing]
+  );
+
+  // Global window pointermove / pointerup for active drag, resize, or two-point creation
+  useEffect(() => {
+    const onWindowMove = (e: PointerEvent) => {
+      const inter = interactionRef.current;
+      const coordCtx = getCoordCtx();
+      if (!coordCtx) return;
+
+      const { x, y } = getLocalCoordsFromClient(e.clientX, e.clientY);
+      const state = useTradingStore.getState();
+      const insidePlot = x >= 0 && y >= 0 && x <= coordCtx.plotW && y <= coordCtx.plotH;
+
+      // Magnet applies to lines/fib/hray (unless Shift is held). Rectangles stay crisp & freehand!
+      const useMagnet =
+        state.magnetMode &&
+        !e.shiftKey &&
+        inter.mode !== 'moving-drawing' &&
+        !(inter.mode === 'creating' && inter.tool === 'rectangle') &&
+        !(inter.mode === 'dragging-handle' && inter.original.type === 'rectangle');
+
+      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
+      if (snap?.snapped && insidePlot) {
+        const sx = timeToX(coordCtx, snap.anchor.time);
+        const sy = priceToY(coordCtx, snap.anchor.price);
+        hoverRef.current = {
+          x,
+          y,
+          snapped: sx !== null && sy !== null ? { x: sx, y: sy, label: snap.label ?? '' } : undefined,
+        };
+      } else {
+        hoverRef.current = { x, y };
+      }
+
+      // Active creation preview (drag or click-click)
+      if (inter.mode === 'creating') {
+        if (Math.hypot(x - inter.startedAtPx.x, y - inter.startedAtPx.y) > 5) {
+          inter.dragged = true;
+        }
+        if (snap) inter.current = snap.anchor;
+        scheduleRender();
+        return;
+      }
+
+      // Active handle resize
+      if (inter.mode === 'dragging-handle') {
+        if (!snap) return;
+        const targetAnchor = snap.anchor;
+        const orig = inter.original;
+        let next: DrawingObject = orig;
+
+        switch (orig.type) {
+          case 'hline':
+            next = { ...orig, price: targetAnchor.price };
+            break;
+          case 'hray':
+            next = { ...orig, anchor: targetAnchor };
+            break;
+          case 'trendline':
+          case 'fib':
+            next =
+              inter.handleId === 'start'
+                ? { ...orig, start: targetAnchor }
+                : { ...orig, end: targetAnchor };
+            break;
+          case 'rectangle': {
+            let leftT = Math.min(orig.start.time, orig.end.time);
+            let rightT = Math.max(orig.start.time, orig.end.time);
+            let topP = Math.max(orig.start.price, orig.end.price);
+            let botP = Math.min(orig.start.price, orig.end.price);
+
+            if (inter.handleId.includes('w')) leftT = targetAnchor.time;
+            if (inter.handleId.includes('e')) rightT = targetAnchor.time;
+            if (inter.handleId.includes('n')) topP = targetAnchor.price;
+            if (inter.handleId.includes('s')) botP = targetAnchor.price;
+
+            next = {
+              ...orig,
+              start: { time: leftT, price: topP },
+              end: { time: rightT, price: botP },
+            };
+            break;
+          }
+          case 'longPosition':
+          case 'shortPosition': {
+            if (inter.handleId === 'entry') {
+              const dp = targetAnchor.price - orig.entry.price;
+              const dt = targetAnchor.time - orig.entry.time;
+              next = {
+                ...orig,
+                entry: targetAnchor,
+                endTime: orig.endTime + dt,
+                stopLoss: orig.stopLoss + dp,
+                takeProfit: orig.takeProfit + dp,
+              };
+            } else if (inter.handleId === 'width') {
+              next = {
+                ...orig,
+                endTime: Math.max(
+                  orig.entry.time + TIMEFRAME_SECONDS[state.timeframe],
+                  targetAnchor.time
+                ),
+              };
+            } else if (inter.handleId === 'sl') {
+              next = { ...orig, stopLoss: targetAnchor.price };
+            } else if (inter.handleId === 'tp') {
+              next = { ...orig, takeProfit: targetAnchor.price };
+            }
+            break;
+          }
+        }
+        state.replaceDrawingSilent(inter.drawingId, next);
+        scheduleRender();
+        return;
+      }
+
+      // Active whole-drawing move
+      if (inter.mode === 'moving-drawing') {
+        const curTime = xToTime(coordCtx, x);
+        const curPrice = yToPrice(coordCtx, y);
+        if (curTime === null || curPrice === null) return;
+        const dt = curTime - inter.startAnchor.time;
+        const dp = curPrice - inter.startAnchor.price;
+        const orig = inter.original;
+        let next: DrawingObject = orig;
+
+        switch (orig.type) {
+          case 'hline':
+            next = { ...orig, price: orig.price + dp };
+            break;
+          case 'hray':
+            next = {
+              ...orig,
+              anchor: { time: orig.anchor.time + dt, price: orig.anchor.price + dp },
+            };
+            break;
+          case 'trendline':
+          case 'fib':
+          case 'rectangle':
+            next = {
+              ...orig,
+              start: { time: orig.start.time + dt, price: orig.start.price + dp },
+              end: { time: orig.end.time + dt, price: orig.end.price + dp },
+            };
+            break;
+          case 'longPosition':
+          case 'shortPosition':
+            next = {
+              ...orig,
+              entry: { time: orig.entry.time + dt, price: orig.entry.price + dp },
+              endTime: orig.endTime + dt,
+              stopLoss: orig.stopLoss + dp,
+              takeProfit: orig.takeProfit + dp,
+            };
+            break;
+        }
+        state.replaceDrawingSilent(inter.drawingId, next);
+        scheduleRender();
+        return;
+      }
+
+      // Refresh canvas when panning chart with mouse button down (catches Y-axis price scaling!)
+      if (e.buttons === 1) {
+        scheduleRender();
+        return;
+      }
+
+      // Idle hover cursor detection inside plot pane
+      if (!insidePlot) {
+        setCursorStyle('default');
+        return;
+      }
+
+      if (state.replay.selectingCut) {
+        setCursorStyle('col-resize');
+        scheduleRender();
+        return;
+      }
+
+      if (state.activeTool !== 'cursor' && state.activeTool !== 'crosshair') {
+        setCursorStyle('crosshair');
+        scheduleRender();
+        return;
+      }
+
+      if (!state.hideAllDrawings) {
+        if (state.selectedDrawingId) {
+          const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
+          if (sel && !sel.locked && !sel.hidden) {
+            const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y);
+            if (handle) {
+              setCursorStyle(handle.cursor);
+              return;
+            }
+          }
+        }
+        const hit = [...state.drawings].reverse().find((d) => hitTestDrawing(coordCtx, d, x, y));
+        setCursorStyle(hit ? (hit.locked ? 'not-allowed' : 'move') : 'default');
+      } else {
+        setCursorStyle('default');
+      }
     };
-    useTradingStore.getState().addDrawing(finalDrawing);
-  };
+
+    const onWindowUp = () => {
+      const inter = interactionRef.current;
+      if (inter.mode === 'creating') {
+        if (inter.dragged) {
+          commitCreatedDrawing(inter.tool, inter.start, inter.current);
+          interactionRef.current = { mode: 'none' };
+          setCursorStyle('default');
+          scheduleRender();
+        }
+        return;
+      }
+      if (inter.mode === 'dragging-handle' || inter.mode === 'moving-drawing') {
+        useTradingStore.getState().commitDrawingSnapshot(inter.snapshot);
+        interactionRef.current = { mode: 'none' };
+        scheduleRender();
+      }
+    };
+
+    window.addEventListener('pointermove', onWindowMove);
+    window.addEventListener('pointerup', onWindowUp);
+    return () => {
+      window.removeEventListener('pointermove', onWindowMove);
+      window.removeEventListener('pointerup', onWindowUp);
+    };
+  }, [getCoordCtx, getLocalCoordsFromClient, commitCreatedDrawing, scheduleRender]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     const coordCtx = getCoordCtx();
     if (!coordCtx) return;
 
-    const { x, y } = getLocalCoords(e);
+    const { x, y } = getLocalCoordsFromClient(e.clientX, e.clientY);
+    if (x < 0 || y < 0 || x > coordCtx.plotW || y > coordCtx.plotH) return;
+
     const state = useTradingStore.getState();
 
     // 1. Cut Tool (Bar Replay Start)
     if (state.replay.selectingCut) {
       const t = xToTime(coordCtx, x);
       if (t !== null) {
-        state.startReplayAtTime(t);
+        state.startReplayAtTime(t, false);
+        setCursorStyle('default');
       }
       return;
     }
 
-    // 2. If completing a two-click drawing already in progress
+    // 2. Completing a two-click drawing
     if (interactionRef.current.mode === 'creating') {
       const inter = interactionRef.current;
-      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode);
-      const endAnchor = snap?.anchor ?? inter.current;
-      commitCreatedDrawing(inter.tool, inter.start, endAnchor);
+      const useMagnet = state.magnetMode && !e.shiftKey && inter.tool !== 'rectangle';
+      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
+      commitCreatedDrawing(inter.tool, inter.start, snap?.anchor ?? inter.current);
       interactionRef.current = { mode: 'none' };
+      setCursorStyle('default');
       scheduleRender();
       return;
     }
 
-    // 3. Single-click tools (Horizontal Line / Ray)
+    // 3. Single-click horizontal tools
     if (state.activeTool === 'hline') {
-      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode);
+      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode && !e.shiftKey);
       const price = snap?.anchor.price ?? yToPrice(coordCtx, y);
       if (price !== null) {
         const d: HorizontalLineDrawing = {
@@ -719,12 +1031,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           zIndex: state.drawings.length + 1,
         };
         state.addDrawing(d);
+        setCursorStyle('default');
       }
       return;
     }
 
     if (state.activeTool === 'hray') {
-      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode);
+      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode && !e.shiftKey);
       if (snap) {
         const d: HorizontalRayDrawing = {
           id: createId('drw'),
@@ -739,11 +1052,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           zIndex: state.drawings.length + 1,
         };
         state.addDrawing(d);
+        setCursorStyle('default');
       }
       return;
     }
 
-    // 4. Two-point drawing tools (Rectangle, Trendline, Fib, Long/Short Position)
+    // 4. Two-point drawing tools
     if (
       state.activeTool === 'rectangle' ||
       state.activeTool === 'trendline' ||
@@ -751,7 +1065,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       state.activeTool === 'longPosition' ||
       state.activeTool === 'shortPosition'
     ) {
-      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode);
+      const useMagnet = state.magnetMode && !e.shiftKey && state.activeTool !== 'rectangle';
+      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
       if (snap) {
         interactionRef.current = {
           mode: 'creating',
@@ -761,13 +1076,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           startedAtPx: { x, y },
           dragged: false,
         };
-        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
         scheduleRender();
       }
       return;
     }
 
-    // 5. Cursor mode: check selected drawing handles first
+    // 5. Cursor mode: check selected drawing resize handles first
     if (state.selectedDrawingId && !state.hideAllDrawings) {
       const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
       if (sel && !sel.locked && !sel.hidden) {
@@ -780,7 +1094,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             snapshot: JSON.parse(JSON.stringify(state.drawings)),
             original: JSON.parse(JSON.stringify(sel)),
           };
-          (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
           return;
         }
       }
@@ -803,7 +1116,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
                 snapshot: JSON.parse(JSON.stringify(state.drawings)),
                 original: JSON.parse(JSON.stringify(d)),
               };
-              (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
             }
           }
           scheduleRender();
@@ -812,194 +1124,19 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       }
     }
 
-    // Clicked empty chart area -> deselect
+    // Clicked empty chart area -> deselect & reset cursor cleanly
     if (state.selectedDrawingId) {
       state.selectDrawing(null);
-      scheduleRender();
     }
+    setCursorStyle('default');
+    scheduleRender();
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    const coordCtx = getCoordCtx();
-    if (!coordCtx) return;
-    const { x, y } = getLocalCoords(e);
-    const state = useTradingStore.getState();
-
-    // Update hover + magnet snap preview
-    const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode);
-    if (snap?.snapped) {
-      const sx = timeToX(coordCtx, snap.anchor.time);
-      const sy = priceToY(coordCtx, snap.anchor.price);
-      hoverRef.current = {
-        x,
-        y,
-        snapped: sx !== null && sy !== null ? { x: sx, y: sy, label: snap.label ?? '' } : undefined,
-      };
-    } else {
-      hoverRef.current = { x, y };
-    }
-
-    const inter = interactionRef.current;
-
-    if (state.replay.selectingCut) {
-      setCursorStyle('col-resize');
-      scheduleRender();
-      return;
-    }
-
-    if (inter.mode === 'creating') {
-      const dist = Math.hypot(x - inter.startedAtPx.x, y - inter.startedAtPx.y);
-      if (dist > 6) inter.dragged = true;
-      if (snap) inter.current = snap.anchor;
-      scheduleRender();
-      return;
-    }
-
-    if (inter.mode === 'dragging-handle') {
-      const targetAnchor = snap?.anchor;
-      if (!targetAnchor) return;
-      const orig = inter.original;
-      let next: DrawingObject = orig;
-
-      switch (orig.type) {
-        case 'hline':
-          next = { ...orig, price: targetAnchor.price };
-          break;
-        case 'hray':
-          next = { ...orig, anchor: targetAnchor };
-          break;
-        case 'trendline':
-        case 'fib':
-          next =
-            inter.handleId === 'start'
-              ? { ...orig, start: targetAnchor }
-              : { ...orig, end: targetAnchor };
-          break;
-        case 'rectangle': {
-          const minT = Math.min(orig.start.time, orig.end.time);
-          const maxT = Math.max(orig.start.time, orig.end.time);
-          const maxP = Math.max(orig.start.price, orig.end.price);
-          const minP = Math.min(orig.start.price, orig.end.price);
-          const t1 = inter.handleId === 'nw' || inter.handleId === 'sw' ? targetAnchor.time : minT;
-          const t2 = inter.handleId === 'ne' || inter.handleId === 'se' ? targetAnchor.time : maxT;
-          const p1 = inter.handleId === 'nw' || inter.handleId === 'ne' ? targetAnchor.price : maxP;
-          const p2 = inter.handleId === 'sw' || inter.handleId === 'se' ? targetAnchor.price : minP;
-          next = { ...orig, start: { time: t1, price: p1 }, end: { time: t2, price: p2 } };
-          break;
-        }
-        case 'longPosition':
-        case 'shortPosition': {
-          if (inter.handleId === 'entry') {
-            const deltaP = targetAnchor.price - orig.entry.price;
-            const deltaT = targetAnchor.time - orig.entry.time;
-            next = {
-              ...orig,
-              entry: targetAnchor,
-              endTime: orig.endTime + deltaT,
-              stopLoss: orig.stopLoss + deltaP,
-              takeProfit: orig.takeProfit + deltaP,
-            };
-          } else if (inter.handleId === 'width') {
-            next = { ...orig, endTime: Math.max(orig.entry.time + TIMEFRAME_SECONDS[state.timeframe], targetAnchor.time) };
-          } else if (inter.handleId === 'sl') {
-            next = { ...orig, stopLoss: targetAnchor.price };
-          } else if (inter.handleId === 'tp') {
-            next = { ...orig, takeProfit: targetAnchor.price };
-          }
-          break;
-        }
-      }
-      state.replaceDrawingSilent(inter.drawingId, next);
-      scheduleRender();
-      return;
-    }
-
-    if (inter.mode === 'moving-drawing') {
-      const curTime = xToTime(coordCtx, x);
-      const curPrice = yToPrice(coordCtx, y);
-      if (curTime === null || curPrice === null) return;
-      const dt = curTime - inter.startAnchor.time;
-      const dp = curPrice - inter.startAnchor.price;
-      const orig = inter.original;
-      let next: DrawingObject = orig;
-
-      switch (orig.type) {
-        case 'hline':
-          next = { ...orig, price: orig.price + dp };
-          break;
-        case 'hray':
-          next = { ...orig, anchor: { time: orig.anchor.time + dt, price: orig.anchor.price + dp } };
-          break;
-        case 'trendline':
-        case 'fib':
-        case 'rectangle':
-          next = {
-            ...orig,
-            start: { time: orig.start.time + dt, price: orig.start.price + dp },
-            end: { time: orig.end.time + dt, price: orig.end.price + dp },
-          };
-          break;
-        case 'longPosition':
-        case 'shortPosition':
-          next = {
-            ...orig,
-            entry: { time: orig.entry.time + dt, price: orig.entry.price + dp },
-            endTime: orig.endTime + dt,
-            stopLoss: orig.stopLoss + dp,
-            takeProfit: orig.takeProfit + dp,
-          };
-          break;
-      }
-      state.replaceDrawingSilent(inter.drawingId, next);
-      scheduleRender();
-      return;
-    }
-
-    // Hover cursor feedback in cursor mode
-    if (state.activeTool === 'cursor' && !state.hideAllDrawings) {
-      if (state.selectedDrawingId) {
-        const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
-        if (sel && !sel.locked && !sel.hidden) {
-          const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y);
-          if (handle) {
-            setCursorStyle(handle.cursor);
-            return;
-          }
-        }
-      }
-      const hit = [...state.drawings].reverse().find((d) => hitTestDrawing(coordCtx, d, x, y));
-      setCursorStyle(hit ? (hit.locked ? 'not-allowed' : 'move') : 'default');
-    } else if (state.activeTool !== 'cursor' && state.activeTool !== 'crosshair') {
-      setCursorStyle('crosshair');
-      scheduleRender();
-    }
-  };
-
-  const handlePointerUp = () => {
-    const inter = interactionRef.current;
-    if (inter.mode === 'creating') {
-      // If user performed a click-and-drag, finish immediately on mouse up!
-      // Otherwise leave in creating mode for TradingView click-click placement.
-      if (inter.dragged) {
-        commitCreatedDrawing(inter.tool, inter.start, inter.current);
-        interactionRef.current = { mode: 'none' };
-        scheduleRender();
-      }
-      return;
-    }
-
-    if (inter.mode === 'dragging-handle' || inter.mode === 'moving-drawing') {
-      useTradingStore.getState().commitDrawingSnapshot(inter.snapshot);
-      interactionRef.current = { mode: 'none' };
-      scheduleRender();
-    }
-  };
-
-  // Double-click a Rectangle zone to edit inline label (e.g. "45m Displacement", "OB", "Liquidity")
+  // Double-click any Rectangle zone to edit its inline label
   const handleDoubleClick = (e: React.MouseEvent) => {
     const coordCtx = getCoordCtx();
     if (!coordCtx) return;
-    const { x, y } = getLocalCoords(e);
+    const { x, y } = getLocalCoordsFromClient(e.clientX, e.clientY);
     const state = useTradingStore.getState();
     const hit = [...state.drawings]
       .reverse()
@@ -1009,46 +1146,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     }
   };
 
-  // Hover hit-testing when in cursor mode so panning/zooming stays unobstructed
-  // until the pointer hovers directly over a drawing or resize handle.
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (e.buttons !== 0) return;
-      const coordCtx = getCoordCtx();
-      if (!coordCtx) return;
-      const container = document.getElementById('pa-chart-stage');
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      if (x < 0 || y < 0 || x > coordCtx.width || y > coordCtx.height) return;
-
-      const state = useTradingStore.getState();
-      if (state.activeTool !== 'cursor' || state.hideAllDrawings) return;
-
-      if (state.selectedDrawingId) {
-        const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
-        if (sel && !sel.locked && !sel.hidden) {
-          const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y);
-          if (handle) {
-            setCursorStyle(handle.cursor);
-            return;
-          }
-        }
-      }
-
-      const hit = [...state.drawings].reverse().find((d) => hitTestDrawing(coordCtx, d, x, y));
-      setCursorStyle(hit ? (hit.locked ? 'not-allowed' : 'move') : 'default');
-    };
-    window.addEventListener('mousemove', onMove);
-    return () => window.removeEventListener('mousemove', onMove);
-  }, [getCoordCtx]);
-
-  // Only intercept pointer events when a drawing/cut tool is active OR user is hovering/interacting with a drawing
-  const isDrawingToolActive =
+  const interceptPointer =
     selectingCut ||
     (activeTool !== 'cursor' && activeTool !== 'crosshair') ||
-    cursorStyle !== 'default';
+    cursorStyle !== 'default' ||
+    interactionRef.current.mode !== 'none';
 
   return (
     <div className="absolute inset-0 pointer-events-none z-10">
@@ -1058,15 +1160,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           width: '100%',
           height: '100%',
           cursor: cursorStyle,
-          pointerEvents: isDrawingToolActive ? 'auto' : 'none',
+          pointerEvents: interceptPointer ? 'auto' : 'none',
         }}
         onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
         onDoubleClick={handleDoubleClick}
       />
 
-      {/* Inline zone label editor */}
       {inlineEdit && (
         <input
           autoFocus
@@ -1084,9 +1183,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             useTradingStore.getState().updateDrawing(inlineEdit.id, { label: inlineEdit.value });
             setInlineEdit(null);
           }}
-          placeholder="Zone label (e.g. 45m OB)"
-          style={{ left: Math.min(inlineEdit.x, width - 190), top: Math.max(8, inlineEdit.y - 12) }}
-          className="absolute z-40 pointer-events-auto w-44 px-2 py-1 text-[11px] bg-[#1e222d] border border-[#2962ff] rounded shadow-xl text-[#d1d4dc] outline-none"
+          placeholder="Zone label (e.g. 1H OB, Demand)"
+          style={{
+            left: Math.min(inlineEdit.x, Math.max(12, width - 260)),
+            top: Math.max(8, inlineEdit.y - 12),
+          }}
+          className="absolute z-40 pointer-events-auto w-48 px-2 py-1 text-[11px] bg-[#1e222d] border border-[#2962ff] rounded shadow-xl text-[#d1d4dc] outline-none"
         />
       )}
     </div>

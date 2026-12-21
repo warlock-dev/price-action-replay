@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Calendar,
   Clock,
   PanelBottom,
   PanelRight,
@@ -24,6 +25,7 @@ export const TopToolbar: React.FC = () => {
   const account = useTradingStore((s) => s.account);
   const setCsvModalOpen = useTradingStore((s) => s.setCsvModalOpen);
   const setSettingsModalOpen = useTradingStore((s) => s.setSettingsModalOpen);
+  const setGoToDateOpen = useTradingStore((s) => s.setGoToDateOpen);
   const orderTicketOpen = useTradingStore((s) => s.orderTicketOpen);
   const setOrderTicketOpen = useTradingStore((s) => s.setOrderTicketOpen);
   const bottomDrawerOpen = useTradingStore((s) => s.bottomDrawerOpen);
@@ -80,8 +82,17 @@ export const TopToolbar: React.FC = () => {
           ))}
         </div>
 
-        {/* Replay Cut Trigger */}
+        {/* Replay & Go to Date Controls */}
         <div className="pl-1.5 border-l border-[#2a2e39] flex items-center gap-1">
+          <button
+            onClick={() => setGoToDateOpen(true)}
+            title="Jump to any past date & start Replay"
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[#d1d4dc] text-[11px] font-medium transition-colors"
+          >
+            <Calendar className="w-3.5 h-3.5 text-[#5b8cff]" />
+            <span className="hidden sm:inline">Go to Date</span>
+          </button>
+
           {replay.active ? (
             <button
               onClick={exitReplay}

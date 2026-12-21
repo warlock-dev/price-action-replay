@@ -1,8 +1,8 @@
 import { Candle, DatasetMeta } from '../types/trading';
 
 /**
- * Deterministic PRNG (Mulberry32) so the default NIFTY 50 demo dataset
- * is repeatable across reloads while feeling genuinely organic.
+ * Deterministic PRNG (Mulberry32) so the demo dataset is reproducible
+ * across reloads while generating authentic multi-month market structure.
  */
 function createRng(seed: number): () => number {
   let s = seed >>> 0;
@@ -27,143 +27,142 @@ function roundToTick(price: number, tick = 0.05): number {
 }
 
 /**
- * Generates 15 trading sessions of realistic NIFTY 50 1-minute OHLCV data
- * (09:15 IST to 15:29 IST = 375 bars/day -> 5,625 total bars).
- * Includes authentic price action regimes:
- * - Opening range liquidity sweeps
- * - Clean institutional displacement legs (creating tradable OBs & FVGs)
- * - Mid-day range consolidations
- * - Afternoon trend continuation or reversal
+ * Returns the last `count` weekday trading dates (UTC midnight timestamps)
+ * ending on the most recent completed weekday on or before today.
+ */
+function getRecentTradingDays(count: number): number[] {
+  const now = new Date();
+  // Anchor to yesterday if early morning before NSE open (09:15 IST = 03:45 UTC)
+  const cursor = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  if (now.getUTCHours() < 10) {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+
+  const days: number[] = [];
+  while (days.length < count) {
+    const dow = cursor.getUTCDay();
+    if (dow !== 0 && dow !== 6) {
+      days.push(cursor.getTime());
+    }
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+  return days.reverse();
+}
+
+/**
+ * Generates ~6.8 months (145 trading sessions) of realistic NIFTY 50 5-minute
+ * OHLCV data (09:15 IST to 15:25 IST = 75 bars/day -> 10,875 total bars).
+ *
+ * Includes multi-month swing regimes (rally, distribution, pullback, range, breakout),
+ * opening liquidity sweeps, clean displacement legs, order blocks, and U-shaped volume.
  */
 export function generateSampleNiftyDataset(): { meta: DatasetMeta; candles: Candle[] } {
-  const rng = createRng(20250519);
+  const rng = createRng(20261221);
   const candles: Candle[] = [];
 
-  // Start on a Monday morning: 2025-05-05 09:15:00 IST (03:45:00 UTC)
-  const startUtcMs = Date.UTC(2025, 4, 5, 3, 45, 0);
-  const tradingDays = 15;
-  const barsPerDay = 375; // 09:15..15:29 IST
+  const tradingDays = getRecentTradingDays(145);
+  const barsPerDay = 75; // 5m bars from 09:15 to 15:25 IST
 
-  // Market narrative regimes per day (trend bias in points/bar, volatility scale)
-  const dayRegimes: Array<{
-    gapPoints: number;
-    morningBias: number;
-    midBias: number;
-    afternoonBias: number;
-    volScale: number;
-    sweepHighFirst: boolean;
-  }> = [
-    { gapPoints: 42, morningBias: 0.35, midBias: -0.05, afternoonBias: 0.42, volScale: 1.0, sweepHighFirst: false },
-    { gapPoints: 28, morningBias: -0.42, midBias: 0.04, afternoonBias: -0.25, volScale: 1.15, sweepHighFirst: true },
-    { gapPoints: -65, morningBias: 0.55, midBias: 0.08, afternoonBias: 0.18, volScale: 1.25, sweepHighFirst: false },
-    { gapPoints: 18, morningBias: 0.12, midBias: -0.04, afternoonBias: -0.52, volScale: 1.05, sweepHighFirst: true },
-    { gapPoints: -48, morningBias: -0.32, midBias: 0.02, afternoonBias: 0.48, volScale: 1.2, sweepHighFirst: false },
-    { gapPoints: 55, morningBias: 0.48, midBias: 0.12, afternoonBias: 0.35, volScale: 1.1, sweepHighFirst: false },
-    { gapPoints: 15, morningBias: -0.15, midBias: 0.0, afternoonBias: -0.18, volScale: 0.85, sweepHighFirst: true },
-    { gapPoints: -30, morningBias: -0.55, midBias: -0.1, afternoonBias: -0.38, volScale: 1.35, sweepHighFirst: true },
-    { gapPoints: -78, morningBias: 0.62, midBias: 0.15, afternoonBias: 0.44, volScale: 1.4, sweepHighFirst: false },
-    { gapPoints: 34, morningBias: 0.25, midBias: -0.08, afternoonBias: -0.45, volScale: 1.1, sweepHighFirst: true },
-    { gapPoints: -18, morningBias: 0.38, midBias: 0.05, afternoonBias: 0.58, volScale: 1.18, sweepHighFirst: false },
-    { gapPoints: 62, morningBias: -0.48, midBias: -0.06, afternoonBias: -0.34, volScale: 1.22, sweepHighFirst: true },
-    { gapPoints: -22, morningBias: 0.14, midBias: 0.02, afternoonBias: 0.32, volScale: 0.9, sweepHighFirst: false },
-    { gapPoints: 40, morningBias: 0.52, midBias: -0.12, afternoonBias: -0.5, volScale: 1.28, sweepHighFirst: true },
-    { gapPoints: -36, morningBias: 0.46, midBias: 0.18, afternoonBias: 0.6, volScale: 1.2, sweepHighFirst: false },
+  // Multi-month macro swing bias (in points per 5m bar) shifting across ~20-day regimes
+  const macroRegimes = [
+    { trend: 0.42, vol: 1.0 },   // Month 1: Accumulation -> Rally
+    { trend: 0.58, vol: 1.15 },  // Month 2: Strong Markup
+    { trend: -0.45, vol: 1.3 },  // Month 3: Distribution & Sharp Pullback
+    { trend: -0.15, vol: 0.92 }, // Month 4: Consolidation Range
+    { trend: 0.65, vol: 1.25 },  // Month 5: Breakout Trend Leg
+    { trend: -0.32, vol: 1.18 }, // Month 6: Corrective Swing
+    { trend: 0.48, vol: 1.12 },  // Recent: Recovery Push
   ];
 
-  let price = 24380.0;
-  let dayOffset = 0;
+  let price = 22950.0;
 
-  for (let d = 0; d < tradingDays; d++) {
-    // Skip weekends
-    let dayStartMs = startUtcMs + dayOffset * 86400 * 1000;
-    let dow = new Date(dayStartMs).getUTCDay();
-    while (dow === 0 || dow === 6) {
-      dayOffset += 1;
-      dayStartMs = startUtcMs + dayOffset * 86400 * 1000;
-      dow = new Date(dayStartMs).getUTCDay();
-    }
+  for (let d = 0; d < tradingDays.length; d++) {
+    // 09:15 IST = 03:45 UTC
+    const dayStartMs = tradingDays[d] + (3 * 60 + 45) * 60 * 1000;
+    const regimeIdx = Math.min(
+      macroRegimes.length - 1,
+      Math.floor((d / tradingDays.length) * macroRegimes.length)
+    );
+    const regime = macroRegimes[regimeIdx];
 
-    const regime = dayRegimes[d % dayRegimes.length];
-    price = roundToTick(price + regime.gapPoints);
+    // Occasional overnight gap reflecting global cues
+    const gapBias = regime.trend * 25;
+    const gapPoints = roundToTick(gapBias + gaussian(rng) * 58 * regime.vol);
+    price = roundToTick(Math.max(18500, price + gapPoints));
 
-    // Intraday impulse wave state for authentic displacement legs
+    // Daily intraday structure
+    const sweepHighFirst = rng() < 0.5;
+    const dailyBias = regime.trend * 1.15 + gaussian(rng) * 0.65;
     let impulseRemaining = 0;
     let impulseDrift = 0;
-    let meanAnchor = price;
+    let sessionAnchor = price;
 
-    for (let m = 0; m < barsPerDay; m++) {
-      const timeSec = Math.floor(dayStartMs / 1000) + m * 60;
+    for (let b = 0; b < barsPerDay; b++) {
+      const timeSec = Math.floor(dayStartMs / 1000) + b * 300;
+      const norm = b / (barsPerDay - 1);
 
-      // U-shaped intraday volatility profile (busy open & close, quieter lunch)
-      const norm = m / (barsPerDay - 1);
+      // U-shaped intraday volatility (active open/close, calmer midday)
       const uShape =
-        m < 45
-          ? 1.55 - (m / 45) * 0.55
-          : m > 300
-            ? 0.95 + ((m - 300) / 75) * 0.6
-            : 0.62 + 0.25 * Math.sin(norm * Math.PI * 2);
+        b < 9
+          ? 1.5 - (b / 9) * 0.5
+          : b > 58
+            ? 0.95 + ((b - 58) / 16) * 0.58
+            : 0.65 + 0.22 * Math.sin(norm * Math.PI * 2);
 
-      const sigma = 4.6 * regime.volScale * uShape;
+      const sigma = 10.5 * regime.vol * uShape;
 
-      // Trigger occasional institutional displacement legs (4-9 consecutive strong bars)
-      if (impulseRemaining === 0 && rng() < 0.028) {
-        impulseRemaining = 4 + Math.floor(rng() * 6);
-        const bias = m < 105 ? regime.morningBias : m < 255 ? regime.midBias : regime.afternoonBias;
-        const dirProb = 0.5 + Math.max(-0.35, Math.min(0.35, bias * 0.7));
+      // Occasional 3–6 bar institutional displacement legs (clean OBs / FVGs)
+      if (impulseRemaining === 0 && rng() < 0.045) {
+        impulseRemaining = 3 + Math.floor(rng() * 4);
+        const dirProb = 0.5 + Math.max(-0.32, Math.min(0.32, dailyBias * 0.35));
         const dir = rng() < dirProb ? 1 : -1;
-        impulseDrift = dir * (5.5 + rng() * 6.5) * regime.volScale;
+        impulseDrift = dir * (13 + rng() * 14) * regime.vol;
       }
 
-      // Opening sweep fake-out during minutes 5..22
+      // Opening range liquidity sweep
       let sweepDrift = 0;
-      if (m >= 5 && m <= 14) {
-        sweepDrift = (regime.sweepHighFirst ? 1 : -1) * 3.8 * regime.volScale;
-      } else if (m >= 15 && m <= 26) {
-        sweepDrift = (regime.sweepHighFirst ? -1 : 1) * 4.5 * regime.volScale;
+      if (b >= 1 && b <= 3) {
+        sweepDrift = (sweepHighFirst ? 1 : -1) * 9.0 * regime.vol;
+      } else if (b >= 4 && b <= 7) {
+        sweepDrift = (sweepHighFirst ? -1 : 1) * 10.2 * regime.vol;
       }
 
-      const phaseBias = m < 105 ? regime.morningBias : m < 255 ? regime.midBias : regime.afternoonBias;
-      const pullToMean = (meanAnchor - price) * (m >= 115 && m <= 240 ? 0.014 : 0.002);
+      // Slight midday mean reversion
+      const pullToMean = b >= 22 && b <= 48 ? (sessionAnchor - price) * 0.025 : 0;
 
       const open = price;
-      let move = phaseBias + pullToMean + sweepDrift + gaussian(rng) * sigma;
+      let move = dailyBias + pullToMean + sweepDrift + gaussian(rng) * sigma;
       if (impulseRemaining > 0) {
-        move = impulseDrift + gaussian(rng) * (sigma * 0.55);
+        move = impulseDrift + gaussian(rng) * (sigma * 0.5);
         impulseRemaining -= 1;
       }
 
-      const close = roundToTick(Math.max(15000, open + move));
+      const close = roundToTick(Math.max(17500, open + move));
 
-      // Realistic wicks (bigger during open/sweep/reversals)
-      const wickBase = Math.abs(gaussian(rng)) * sigma * (impulseRemaining > 0 ? 0.35 : 0.75);
-      const wickOther = Math.abs(gaussian(rng)) * sigma * (impulseRemaining > 0 ? 0.35 : 0.75);
+      const wickA = Math.abs(gaussian(rng)) * sigma * (impulseRemaining > 0 ? 0.32 : 0.72);
+      const wickB = Math.abs(gaussian(rng)) * sigma * (impulseRemaining > 0 ? 0.32 : 0.72);
+      const high = roundToTick(Math.max(open, close) + wickA);
+      const low = roundToTick(Math.min(open, close) - wickB);
 
-      const high = roundToTick(Math.max(open, close) + wickBase);
-      const low = roundToTick(Math.min(open, close) - wickOther);
-
-      // Volume correlates with range expansion, U-shape, and impulses
-      const range = Math.max(0.5, high - low);
-      const volMultiplier = (impulseRemaining > 0 ? 1.8 : 1.0) * uShape;
-      const volume = Math.round((850 + range * 145) * volMultiplier * (0.7 + rng() * 0.65));
+      const range = Math.max(2, high - low);
+      const volMult = (impulseRemaining > 0 ? 1.85 : 1.0) * uShape;
+      const volume = Math.round((4200 + range * 420) * volMult * (0.72 + rng() * 0.65));
 
       candles.push({ time: timeSec, open, high, low, close, volume });
       price = close;
 
-      // Slowly update equilibrium anchor outside pure lunch chop
-      if (m < 115 || m > 240) {
-        meanAnchor = meanAnchor * 0.96 + close * 0.04;
+      if (b < 22 || b > 48) {
+        sessionAnchor = sessionAnchor * 0.94 + close * 0.06;
       }
     }
-
-    dayOffset += 1;
   }
 
   const meta: DatasetMeta = {
-    id: 'demo_nifty50_1m',
-    name: 'NIFTY 50 (Sample 15D)',
+    id: 'demo_nifty50_5m_6m',
+    name: 'NIFTY 50 (Last 6.5M • 5m)',
     symbol: 'NIFTY50',
     source: 'demo',
-    baseTimeframe: '1m',
+    baseTimeframe: '5m',
     barCount: candles.length,
     startTime: candles[0].time,
     endTime: candles[candles.length - 1].time,
