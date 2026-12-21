@@ -33,6 +33,8 @@ export interface Candle {
   volume: number;
 }
 
+export type ContractType = 'spot' | 'futures' | 'call' | 'put';
+
 /** Dataset metadata stored alongside candles */
 export interface DatasetMeta {
   id: string;
@@ -46,6 +48,10 @@ export interface DatasetMeta {
   tickSize: number;
   pricePrecision: number;
   currency: CurrencyCode;
+  /** F&O contract lot size (e.g., NIFTY=75, BANKNIFTY=30, SENSEX=20) */
+  lotSize?: number;
+  contractType?: ContractType;
+  exchange?: 'NSE' | 'BSE' | 'CSV';
 }
 
 /** CSV flexible column mapping */

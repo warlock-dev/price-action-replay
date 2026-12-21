@@ -31,19 +31,24 @@ export function computeRMultiple(
 
 /**
  * Compute position quantity from fixed risk % of account balance and SL distance.
+ * When `lotSize > 1` (F&O derivatives), rounds down to the nearest valid lot multiple (min 1 lot).
  */
 export function calculateRiskQuantity(
   balance: number,
   riskPercent: number,
   entryPrice: number,
-  stopLoss: number | null
+  stopLoss: number | null,
+  lotSize = 1
 ): number {
-  if (stopLoss === null || riskPercent <= 0 || balance <= 0) return 1;
+  const safeLot = Math.max(1, Math.round(lotSize));
+  if (stopLoss === null || riskPercent <= 0 || balance <= 0) return safeLot;
   const dist = Math.abs(entryPrice - stopLoss);
-  if (dist <= 1e-6) return 1;
+  if (dist <= 1e-6) return safeLot;
   const riskAmount = balance * (riskPercent / 100);
-  const qty = Math.floor(riskAmount / dist);
-  return Math.max(1, qty);
+  const rawQty = Math.floor(riskAmount / dist);
+  if (safeLot <= 1) return Math.max(1, rawQty);
+  const lots = Math.max(1, Math.floor(rawQty / safeLot));
+  return lots * safeLot;
 }
 
 /**

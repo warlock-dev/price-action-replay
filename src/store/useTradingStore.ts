@@ -17,12 +17,22 @@ import {
   Position,
   ReplaySpeed,
   ReplayState,
+  TIMEFRAME_SECONDS,
   Timeframe,
   TimezoneMode,
   ToastMessage,
 } from '../types/trading';
-import { generateSampleNiftyDataset } from '../data/sampleData';
-import { findLastIndexAtOrBefore, getAvailableTimeframes, resampleCandles } from '../data/resampler';
+import {
+  DEMO_INSTRUMENT_IDS,
+  generateDemoDataset,
+  generateSampleNiftyDataset,
+} from '../data/sampleData';
+import {
+  findLastIndexAtOrBefore,
+  getAvailableTimeframes,
+  resampleCandles,
+  resampleCandlesIncremental,
+} from '../data/resampler';
 import {
   closePositionInternal,
   markToMarket,
@@ -127,6 +137,7 @@ export interface TradingStore {
   // --- Actions ---
   hydratePersistedDataset: () => Promise<void>;
   loadDataset: (meta: DatasetMeta, candles: Candle[]) => void;
+  switchDemoInstrument: (instrumentId: string) => void;
   resetToDemoDataset: () => void;
   setTimeframe: (tf: Timeframe) => void;
   toggleTimezone: () => void;
@@ -203,8 +214,8 @@ export const useTradingStore = create<TradingStore>()(
     (set, get) => ({
       datasetMeta: initialDemo.meta,
       baseCandles: initialDemo.candles,
-      displayCandles: resampleCandles(initialDemo.candles, initialDemo.meta.baseTimeframe, '1H'),
-      timeframe: '1H',
+      displayCandles: resampleCandles(initialDemo.candles, initialDemo.meta.baseTimeframe, '15m'),
+      timeframe: '15m',
       timezone: 'LOCAL',
       hydratingDataset: false,
 
@@ -245,25 +256,33 @@ export const useTradingStore = create<TradingStore>()(
       hydratePersistedDataset: async () => {
         const state = get();
         if (state.datasetMeta.source === 'demo') {
-          // Ensure stale cached demo IDs upgrade cleanly to latest 6.5-month dataset
-          if (state.datasetMeta.id !== initialDemo.meta.id) {
-            set({
-              datasetMeta: initialDemo.meta,
-              baseCandles: initialDemo.candles,
-              timeframe: '1H',
-              displayCandles: resampleCandles(initialDemo.candles, initialDemo.meta.baseTimeframe, '1H'),
-              replay: createInitialReplayState(initialDemo.candles),
-            });
-            return;
-          }
-          const validTfs = getAvailableTimeframes(initialDemo.meta.baseTimeframe);
-          const tf = validTfs.includes(state.timeframe) ? state.timeframe : '1H';
-          const cutoff = state.replay.active ? state.replay.cursorTime : null;
-          const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, tf, cutoff);
+          // Ensure stale cached demo IDs upgrade cleanly to the latest 1m 6.6M dataset
+          const targetId = DEMO_INSTRUMENT_IDS.has(state.datasetMeta.id)
+            ? state.datasetMeta.id
+            : initialDemo.meta.id;
+          const fresh = targetId === initialDemo.meta.id ? initialDemo : generateDemoDataset(targetId);
+          const validTfs = getAvailableTimeframes(fresh.meta.baseTimeframe);
+          const tf = validTfs.includes(state.timeframe) ? state.timeframe : '15m';
+          const isSameId = targetId === state.datasetMeta.id;
+          const idx =
+            isSameId && state.replay.active && state.replay.cursorTime !== null
+              ? Math.max(0, findLastIndexAtOrBefore(fresh.candles, state.replay.cursorTime))
+              : fresh.candles.length - 1;
+          const cutoff = isSameId && state.replay.active ? fresh.candles[idx].time : null;
           set({
+            datasetMeta: fresh.meta,
+            baseCandles: fresh.candles,
             timeframe: tf,
-            displayCandles: display,
-            replay: { ...state.replay, stepMode: state.replay.stepMode ?? 'timeframe', isPlaying: false },
+            displayCandles: resampleCandles(fresh.candles, fresh.meta.baseTimeframe, tf, cutoff),
+            replay: isSameId
+              ? {
+                  ...state.replay,
+                  stepMode: state.replay.stepMode ?? 'timeframe',
+                  isPlaying: false,
+                  cursorIndex: idx,
+                  cursorTime: fresh.candles[idx].time,
+                }
+              : createInitialReplayState(fresh.candles),
           });
           return;
         }
@@ -338,9 +357,55 @@ export const useTradingStore = create<TradingStore>()(
         get().pushToast(`Loaded ${meta.name} (${candles.length.toLocaleString()} bars)`, 'success');
       },
 
+      switchDemoInstrument: (instrumentId) => {
+        const state = get();
+        const { meta, candles } = generateDemoDataset(instrumentId);
+        replayUndoStack = [];
+        drawingPast = [];
+        drawingFuture = [];
+        const available = getAvailableTimeframes(meta.baseTimeframe);
+        const tf = available.includes(state.timeframe) ? state.timeframe : '15m';
+        const display = resampleCandles(candles, meta.baseTimeframe, tf, null);
+        const startBal = state.account.startingBalance;
+        set((s) => ({
+          datasetMeta: meta,
+          baseCandles: candles,
+          displayCandles: display,
+          timeframe: tf,
+          drawings: [],
+          selectedDrawingId: null,
+          canUndoDrawing: false,
+          canRedoDrawing: false,
+          replay: createInitialReplayState(candles),
+          account: {
+            ...s.account,
+            currency: meta.currency,
+            balance: startBal,
+            equity: startBal,
+            unrealizedPnL: 0,
+            realizedPnL: 0,
+          },
+          positions: [],
+          orders: [],
+          closedTrades: [],
+          equityCurve: [
+            {
+              time: candles[0].time,
+              balance: startBal,
+              equity: startBal,
+              drawdownPct: 0,
+            },
+          ],
+          resetChartToken: s.resetChartToken + 1,
+        }));
+        get().pushToast(
+          `Switched to ${meta.symbol} (${meta.exchange ?? 'NSE'} • Lot ${meta.lotSize ?? 1} • 1m)`,
+          'success'
+        );
+      },
+
       resetToDemoDataset: () => {
-        const demo = generateSampleNiftyDataset();
-        get().loadDataset(demo.meta, demo.candles);
+        get().switchDemoInstrument('demo_nifty50_1m_6m');
       },
 
       setTimeframe: (tf) => {
@@ -580,9 +645,8 @@ export const useTradingStore = create<TradingStore>()(
 
         // In 'timeframe' step mode, advance to the end of the next chart candle
         // while STILL executing SL/TP/Limit checks on every underlying base candle!
-        const tfMap: Record<string, number> = { '1m': 60, '5m': 300, '15m': 900, '45m': 2700, '1H': 3600, '4H': 14400, '1D': 86400 };
-        const baseSec = tfMap[state.datasetMeta.baseTimeframe] ?? 300;
-        const tfSec = tfMap[state.timeframe] ?? baseSec;
+        const baseSec = TIMEFRAME_SECONDS[state.datasetMeta.baseTimeframe];
+        const tfSec = TIMEFRAME_SECONDS[state.timeframe];
         const useTfStep = state.replay.stepMode === 'timeframe' && tfSec > baseSec;
 
         let baseStepsToRun = Math.min(steps, maxIdx - curIdx);
@@ -646,7 +710,14 @@ export const useTradingStore = create<TradingStore>()(
         }
 
         const cutoff = state.baseCandles[curIdx].time;
-        const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, state.timeframe, cutoff);
+        const display = resampleCandlesIncremental(
+          state.displayCandles,
+          state.baseCandles,
+          state.replay.cursorIndex,
+          curIdx,
+          state.datasetMeta.baseTimeframe,
+          state.timeframe
+        );
         const reachedEnd = curIdx >= maxIdx;
 
         set({

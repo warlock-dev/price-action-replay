@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
+  ChevronDown,
   Clock,
   PanelBottom,
   PanelRight,
@@ -11,10 +12,12 @@ import {
 } from 'lucide-react';
 import { useTradingStore } from '../../store/useTradingStore';
 import { getAvailableTimeframes } from '../../data/resampler';
+import { DEMO_INSTRUMENTS } from '../../data/sampleData';
 import { formatMoney, getLocalTimezoneLabel } from '../../utils/format';
 
 export const TopToolbar: React.FC = () => {
   const datasetMeta = useTradingStore((s) => s.datasetMeta);
+  const switchDemoInstrument = useTradingStore((s) => s.switchDemoInstrument);
   const timeframe = useTradingStore((s) => s.timeframe);
   const setTimeframe = useTradingStore((s) => s.setTimeframe);
   const timezone = useTradingStore((s) => s.timezone);
@@ -32,15 +35,30 @@ export const TopToolbar: React.FC = () => {
   const setBottomDrawerOpen = useTradingStore((s) => s.setBottomDrawerOpen);
   const triggerResetChart = useTradingStore((s) => s.triggerResetChart);
 
+  const [symOpen, setSymOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!symOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setSymOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [symOpen]);
+
   const availableTfs = getAvailableTimeframes(datasetMeta.baseTimeframe);
   const localTzLabel = getLocalTimezoneLabel();
   const netDelta = account.equity - account.startingBalance;
 
+  const groups: Array<'NIFTY' | 'BANKNIFTY' | 'SENSEX'> = ['NIFTY', 'BANKNIFTY', 'SENSEX'];
+
   return (
     <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2.5 flex items-center justify-between gap-2 z-30">
-      {/* Left group: Brand + Dataset + Timeframes */}
+      {/* Left group: Brand + Instrument Switcher + CSV + Timeframes */}
       <div className="flex items-center gap-2 min-w-0">
-        {/* Compact Brand */}
         <div className="flex items-center gap-1.5 pr-2 border-r border-[#2a2e39]">
           <div className="w-6 h-6 rounded bg-gradient-to-br from-[#2962ff] to-[#26a69a] flex items-center justify-center shadow-sm">
             <span className="text-[10px] font-bold text-white tracking-tighter">PA</span>
@@ -50,28 +68,114 @@ export const TopToolbar: React.FC = () => {
           </span>
         </div>
 
-        {/* Symbol & CSV Upload Trigger */}
-        <button
-          onClick={() => setCsvModalOpen(true)}
-          title="Upload Historical OHLCV CSV"
-          className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[#d1d4dc] transition-colors"
-        >
-          <span className="font-semibold text-[11.5px] tracking-tight truncate max-w-[110px]">
-            {datasetMeta.symbol}
-          </span>
-          <span className="text-[10px] text-[#787b86] font-mono hidden md:inline">
-            {datasetMeta.baseTimeframe}
-          </span>
-          <Upload className="w-3.5 h-3.5 text-[#5b8cff] ml-0.5" />
-        </button>
+        {/* Instrument Switcher Dropdown (NIFTY / BANKNIFTY / SENSEX + Derivatives) */}
+        <div ref={menuRef} className="relative flex items-center gap-1">
+          <button
+            onClick={() => setSymOpen((v) => !v)}
+            title="Switch Index / Derivative Instrument"
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[#d1d4dc] transition-colors"
+          >
+            <span className="font-semibold text-[11.5px] tracking-tight truncate max-w-[125px]">
+              {datasetMeta.symbol}
+            </span>
+            {datasetMeta.exchange && datasetMeta.exchange !== 'CSV' && (
+              <span className="hidden md:inline text-[9px] font-mono px-1 py-0.2 rounded bg-[#2a2e39] text-[#9ca3af]">
+                {datasetMeta.exchange}
+              </span>
+            )}
+            <ChevronDown className="w-3.5 h-3.5 text-[#787b86]" />
+          </button>
 
-        {/* Timeframe Switcher */}
+          {symOpen && (
+            <div className="absolute top-9 left-0 w-72 bg-[#1e222d] border border-[#363c4e] rounded-lg shadow-2xl p-1.5 z-50 max-h-[75vh] overflow-y-auto">
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#787b86]">
+                Index Futures & Derivatives (6.6M • 1m)
+              </div>
+
+              {groups.map((grp) => (
+                <div key={grp} className="mt-1">
+                  <div className="px-2 py-0.5 text-[10px] font-mono text-[#5b8cff] bg-[#131722]/70 rounded">
+                    {grp}
+                  </div>
+                  <div className="mt-0.5 space-y-0.5">
+                    {DEMO_INSTRUMENTS.filter((d) => d.group === grp).map((inst) => {
+                      const active = inst.id === datasetMeta.id;
+                      const badgeColor =
+                        inst.contractType === 'call'
+                          ? 'bg-[#26a69a]/20 text-[#2bbd9e]'
+                          : inst.contractType === 'put'
+                            ? 'bg-[#ef5350]/20 text-[#f87171]'
+                            : 'bg-[#2962ff]/20 text-[#60a5fa]';
+                      const badgeText =
+                        inst.contractType === 'call'
+                          ? 'CE'
+                          : inst.contractType === 'put'
+                            ? 'PE'
+                            : 'FUT';
+                      return (
+                        <button
+                          key={inst.id}
+                          onClick={() => {
+                            switchDemoInstrument(inst.id);
+                            setSymOpen(false);
+                          }}
+                          className={`w-full px-2 py-1.5 rounded flex items-center justify-between text-left transition-colors ${
+                            active
+                              ? 'bg-[#2962ff]/20 text-white'
+                              : 'hover:bg-[#252936] text-[#d1d4dc]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`px-1 py-0.2 rounded text-[9px] font-mono font-semibold ${badgeColor}`}>
+                              {badgeText}
+                            </span>
+                            <span className="text-[11.5px] font-medium truncate">
+                              {inst.symbol}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono text-[#787b86] shrink-0">
+                            <span>Lot {inst.lotSize}</span>
+                            <span className="text-[#5d606b]">{inst.exchange}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+
+              <div className="mt-2 pt-1.5 border-t border-[#2a2e39]">
+                <button
+                  onClick={() => {
+                    setSymOpen(false);
+                    setCsvModalOpen(true);
+                  }}
+                  className="w-full px-2 py-1.5 rounded hover:bg-[#252936] flex items-center gap-2 text-[11px] text-[#5b8cff] font-medium"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Custom OHLCV CSV…</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Quick CSV Upload Button */}
+          <button
+            onClick={() => setCsvModalOpen(true)}
+            title="Upload Historical OHLCV CSV"
+            className="p-1.5 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[#5b8cff] transition-colors"
+          >
+            <Upload className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Timeframe Switcher (1m, 5m, 15m, 45m, 1H, 4H, 1D) */}
         <div className="flex items-center bg-[#131722] border border-[#2a2e39] rounded p-0.5">
           {availableTfs.map((tf) => (
             <button
               key={tf}
               onClick={() => setTimeframe(tf)}
-              className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
+              className={`px-1.5 py-0.5 rounded text-[11px] font-mono transition-colors ${
                 timeframe === tf
                   ? 'bg-[#2962ff] text-white font-semibold'
                   : 'text-[#9ca3af] hover:text-[#e2e8f0] hover:bg-[#252936]'
@@ -90,30 +194,30 @@ export const TopToolbar: React.FC = () => {
             className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[#d1d4dc] text-[11px] font-medium transition-colors"
           >
             <Calendar className="w-3.5 h-3.5 text-[#5b8cff]" />
-            <span className="hidden sm:inline">Go to Date</span>
+            <span className="hidden xl:inline">Go to Date</span>
           </button>
 
           {replay.active ? (
             <button
               onClick={exitReplay}
               title="Exit Bar Replay and show full dataset"
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#ef5350]/15 hover:bg-[#ef5350]/25 border border-[#ef5350]/40 text-[#f87171] text-[11px] font-medium transition-colors"
+              className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#ef5350]/15 hover:bg-[#ef5350]/25 border border-[#ef5350]/40 text-[#f87171] text-[11px] font-medium transition-colors"
             >
               <Scissors className="w-3.5 h-3.5" />
-              <span>Exit Replay</span>
+              <span className="hidden sm:inline">Exit Replay</span>
             </button>
           ) : (
             <button
               onClick={enterCutMode}
               title="Start Bar Replay (select any historical candle to cut)"
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
+              className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-medium transition-colors ${
                 replay.selectingCut
                   ? 'bg-[#2962ff] border-[#2962ff] text-white'
                   : 'bg-[#2962ff]/12 hover:bg-[#2962ff]/22 border-[#2962ff]/40 text-[#5b8cff]'
               }`}
             >
               <Scissors className="w-3.5 h-3.5" />
-              <span>Replay</span>
+              <span className="hidden sm:inline">Replay</span>
             </button>
           )}
         </div>
@@ -121,10 +225,9 @@ export const TopToolbar: React.FC = () => {
 
       {/* Right group: Equity Summary + Timezone + Layout toggles */}
       <div className="flex items-center gap-2 shrink-0">
-        {/* Compact Paper Account Equity Pill */}
         <div className="hidden lg:flex items-center gap-3 px-2.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-[11px] font-mono tabular-nums">
           <div className="flex items-center gap-1">
-            <span className="text-[#787b86]">Equity</span>
+            <span className="text-[#787b86]">Eq</span>
             <span className="text-[#e2e8f0] font-semibold">
               {formatMoney(account.equity, account.currency, { decimals: 0 })}
             </span>
@@ -138,7 +241,6 @@ export const TopToolbar: React.FC = () => {
           </div>
         </div>
 
-        {/* UTC / Local (IST) Toggle */}
         <button
           onClick={toggleTimezone}
           title="Toggle display timezone (UTC / Local)"
@@ -148,7 +250,6 @@ export const TopToolbar: React.FC = () => {
           <span>{timezone === 'UTC' ? 'UTC' : localTzLabel}</span>
         </button>
 
-        {/* Reset Chart View */}
         <button
           onClick={triggerResetChart}
           title="Reset Chart Scale & View"
@@ -157,7 +258,6 @@ export const TopToolbar: React.FC = () => {
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
 
-        {/* Toggle Bottom Journal Drawer */}
         <button
           onClick={() => setBottomDrawerOpen(!bottomDrawerOpen)}
           title="Toggle Trade Journal & Analytics Drawer"
@@ -168,7 +268,6 @@ export const TopToolbar: React.FC = () => {
           <PanelBottom className="w-3.5 h-3.5" />
         </button>
 
-        {/* Toggle Right Order Ticket */}
         <button
           onClick={() => setOrderTicketOpen(!orderTicketOpen)}
           title="Toggle Order Execution Panel"
@@ -179,7 +278,6 @@ export const TopToolbar: React.FC = () => {
           <PanelRight className="w-3.5 h-3.5" />
         </button>
 
-        {/* Account & Simulator Settings */}
         <button
           onClick={() => setSettingsModalOpen(true)}
           title="Account & Simulation Settings"

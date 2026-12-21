@@ -74,7 +74,7 @@ export const DrawingPropertiesBar: React.FC = () => {
   };
 
   return (
-    <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1e222d]/95 backdrop-blur border border-[#363c4e] rounded-md shadow-xl">
+    <div className="absolute top-9 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 bg-[#1e222d]/95 backdrop-blur border border-[#363c4e] rounded-md shadow-xl">
       {/* Color Swatches */}
       {'color' in drawing && (
         <div className="flex items-center gap-1 pr-1.5 border-r border-[#2a2e39]">

@@ -78,6 +78,72 @@ export function resampleCandles(
 }
 
 /**
+ * O(1) incremental resampler for silky-smooth 60fps Bar Replay stepping
+ * over huge 1-minute datasets (54,000+ bars) without re-scanning from index 0.
+ */
+export function resampleCandlesIncremental(
+  prevDisplay: Candle[],
+  baseCandles: Candle[],
+  prevCursorIndex: number,
+  nextCursorIndex: number,
+  baseTimeframe: Timeframe,
+  targetTimeframe: Timeframe
+): Candle[] {
+  if (
+    prevDisplay.length === 0 ||
+    nextCursorIndex < prevCursorIndex ||
+    nextCursorIndex >= baseCandles.length
+  ) {
+    return resampleCandles(
+      baseCandles,
+      baseTimeframe,
+      targetTimeframe,
+      baseCandles[nextCursorIndex]?.time ?? null
+    );
+  }
+
+  const baseSec = TIMEFRAME_SECONDS[baseTimeframe];
+  const targetSec = TIMEFRAME_SECONDS[targetTimeframe];
+
+  if (targetSec <= baseSec) {
+    const out = prevDisplay.slice();
+    for (let i = prevCursorIndex + 1; i <= nextCursorIndex; i++) {
+      out.push(baseCandles[i]);
+    }
+    return out;
+  }
+
+  const out = prevDisplay.slice();
+  let agg: Candle = { ...out[out.length - 1] };
+  let currentBucket = getBucketStart(agg.time, targetSec);
+
+  for (let i = prevCursorIndex + 1; i <= nextCursorIndex; i++) {
+    const c = baseCandles[i];
+    const bucket = getBucketStart(c.time, targetSec);
+    if (bucket !== currentBucket) {
+      out[out.length - 1] = agg;
+      currentBucket = bucket;
+      agg = {
+        time: bucket,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      };
+      out.push(agg);
+    } else {
+      if (c.high > agg.high) agg.high = c.high;
+      if (c.low < agg.low) agg.low = c.low;
+      agg.close = c.close;
+      agg.volume += c.volume;
+    }
+  }
+  out[out.length - 1] = agg;
+  return out;
+}
+
+/**
  * Binary search returning the largest index i where candles[i].time <= time.
  * Returns -1 if all candles are strictly after `time`.
  */

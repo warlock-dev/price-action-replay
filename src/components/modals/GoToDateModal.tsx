@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Play, Scissors, X } from 'lucide-react';
 import { useTradingStore } from '../../store/useTradingStore';
+import { TIMEFRAME_SECONDS } from '../../types/trading';
 import { formatTimestamp } from '../../utils/format';
 
 function toDateInputValue(unixSec: number): string {
@@ -15,6 +16,7 @@ export const GoToDateModal: React.FC = () => {
   const open = useTradingStore((s) => s.goToDateOpen);
   const setOpen = useTradingStore((s) => s.setGoToDateOpen);
   const baseCandles = useTradingStore((s) => s.baseCandles);
+  const baseTimeframe = useTradingStore((s) => s.datasetMeta.baseTimeframe);
   const timezone = useTradingStore((s) => s.timezone);
   const startReplayAtTime = useTradingStore((s) => s.startReplayAtTime);
   const enterCutMode = useTradingStore((s) => s.enterCutMode);
@@ -146,7 +148,7 @@ export const GoToDateModal: React.FC = () => {
                 </button>
               ))}
               <button
-                onClick={() => startReplayAtTime(bounds.first + 50 * 300, false)}
+                onClick={() => startReplayAtTime(bounds.first + 50 * TIMEFRAME_SECONDS[baseTimeframe], false)}
                 className="px-2.5 py-1 rounded bg-[#131722] hover:bg-[#2962ff]/20 border border-[#2a2e39] hover:border-[#2962ff]/60 text-[11px] font-mono text-[#d1d4dc] hover:text-[#93c5fd] transition-colors"
               >
                 Beginning

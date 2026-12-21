@@ -11,6 +11,7 @@ export const OrderTicketPanel: React.FC = () => {
   const baseCandles = useTradingStore((s) => s.baseCandles);
   const replay = useTradingStore((s) => s.replay);
   const precision = useTradingStore((s) => s.datasetMeta.pricePrecision);
+  const lotSize = useTradingStore((s) => s.datasetMeta.lotSize ?? 1);
   const orderDraft = useTradingStore((s) => s.orderDraft);
   const setOrderDraft = useTradingStore((s) => s.setOrderDraft);
   const placeOrder = useTradingStore((s) => s.placeOrder);
@@ -26,8 +27,13 @@ export const OrderTicketPanel: React.FC = () => {
   const [stopLoss, setStopLoss] = useState<string>('');
   const [takeProfit, setTakeProfit] = useState<string>('');
   const [riskPct, setRiskPct] = useState<string>(String(account.defaultRiskPercent));
-  const [quantity, setQuantity] = useState<string>('10');
+  const [quantity, setQuantity] = useState<string>(String(lotSize));
   const [note, setNote] = useState<string>('');
+
+  // Snap default quantity to 1 contract lot when switching derivatives
+  useEffect(() => {
+    setQuantity(String(lotSize));
+  }, [lotSize]);
 
   // Keep synced when "Place Order from Box" populates a draft
   useEffect(() => {
@@ -64,7 +70,7 @@ export const OrderTicketPanel: React.FC = () => {
   const handleAutoSize = () => {
     const pct = Number(riskPct) || account.defaultRiskPercent;
     if (slNum === null) return;
-    const autoQty = calculateRiskQuantity(account.balance, pct, entryRef, slNum);
+    const autoQty = calculateRiskQuantity(account.balance, pct, entryRef, slNum, lotSize);
     setQuantity(String(autoQty));
   };
 
@@ -210,42 +216,70 @@ export const OrderTicketPanel: React.FC = () => {
           )}
         </div>
 
-        {/* Risk % & Quantity Sizing */}
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="text-[11px] text-[#9ca3af] block mb-1">Risk %</label>
-            <div className="flex items-center">
+        {/* Risk % & Quantity Sizing (Lot-aware for F&O derivatives) */}
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[11px] text-[#9ca3af] block mb-1">Risk %</label>
+              <div className="flex items-center">
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  max="20"
+                  value={riskPct}
+                  onChange={(e) => setRiskPct(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-l bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] font-mono text-[12px] text-[#e2e8f0] outline-none tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={handleAutoSize}
+                  disabled={slNum === null}
+                  title="Calculate lot-aligned quantity from Risk % and Stop Loss"
+                  className="px-1.5 py-1.5 rounded-r bg-[#252936] hover:bg-[#363c4e] border border-l-0 border-[#2a2e39] text-[#5b8cff] disabled:opacity-40"
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] text-[#9ca3af]">Qty</label>
+                {lotSize > 1 && (
+                  <span className="text-[9.5px] font-mono text-[#787b86]">
+                    Lot {lotSize}
+                  </span>
+                )}
+              </div>
               <input
                 type="number"
-                step="0.1"
-                min="0.1"
-                max="20"
-                value={riskPct}
-                onChange={(e) => setRiskPct(e.target.value)}
-                className="w-full px-2 py-1.5 rounded-l bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] font-mono text-[12px] text-[#e2e8f0] outline-none tabular-nums"
+                min="1"
+                step={lotSize > 1 ? lotSize : 1}
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] font-mono text-[12px] text-[#e2e8f0] outline-none tabular-nums"
               />
-              <button
-                type="button"
-                onClick={handleAutoSize}
-                disabled={slNum === null}
-                title="Calculate quantity from Risk % and Stop Loss"
-                className="px-1.5 py-1.5 rounded-r bg-[#252936] hover:bg-[#363c4e] border border-l-0 border-[#2a2e39] text-[#5b8cff] disabled:opacity-40"
-              >
-                <Calculator className="w-3.5 h-3.5" />
-              </button>
             </div>
           </div>
-          <div>
-            <label className="text-[11px] text-[#9ca3af] block mb-1">Quantity</label>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] font-mono text-[12px] text-[#e2e8f0] outline-none tabular-nums"
-            />
-          </div>
+
+          {lotSize > 1 && (
+            <div className="flex items-center justify-between gap-1">
+              {[1, 2, 5, 10].map((lots) => (
+                <button
+                  key={lots}
+                  type="button"
+                  onClick={() => setQuantity(String(lots * lotSize))}
+                  className={`flex-1 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                    qtyNum === lots * lotSize
+                      ? 'bg-[#2962ff]/20 border-[#2962ff]/60 text-[#60a5fa]'
+                      : 'bg-[#131722] border-[#2a2e39] text-[#9ca3af] hover:text-[#e2e8f0]'
+                  }`}
+                >
+                  {lots}L
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Stop Loss & Take Profit */}
