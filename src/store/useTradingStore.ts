@@ -24,6 +24,7 @@ import {
 } from '../types/trading';
 import {
   DEMO_INSTRUMENT_IDS,
+  LEGACY_DEMO_ID_MAP,
   generateDemoDataset,
   generateSampleNiftyDataset,
 } from '../data/sampleData';
@@ -52,7 +53,76 @@ interface ReplaySnapshot {
   equityCurve: EquityPoint[];
 }
 
+export interface DatasetWorkspace {
+  datasetMeta: DatasetMeta;
+  timeframe: Timeframe;
+  drawings: DrawingObject[];
+  account: AccountState;
+  positions: Position[];
+  orders: Order[];
+  closedTrades: ClosedTrade[];
+  equityCurve: EquityPoint[];
+  replay: ReplayState;
+}
+
 export type BottomTab = 'positions' | 'orders' | 'history' | 'analytics';
+
+const STORAGE_KEY = 'pa-replay-state-v2';
+const BACKUP_KEY_PREFIX = 'pa-replay-backup-v2';
+const LEGACY_ALIGNMENT_MESSAGE =
+  'Your saved work came from an older unversioned demo dataset whose dates shifted daily. It has been kept intact under the pinned dataset (ending 21 Dec 2026), but drawings and trades may not line up with the new candle dates. A backup of your previous local state was saved.';
+
+function backupLegacyLocalState(): void {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const backupKey = `${BACKUP_KEY_PREFIX}-pre-v2`;
+    if (localStorage.getItem(backupKey) === null) {
+      localStorage.setItem(backupKey, raw);
+    }
+  } catch {
+    // Ignore storage access errors (e.g., private mode quota)
+  }
+}
+
+function captureWorkspace(state: TradingStore): DatasetWorkspace {
+  return {
+    datasetMeta: state.datasetMeta,
+    timeframe: state.timeframe,
+    drawings: state.drawings,
+    account: state.account,
+    positions: state.positions,
+    orders: state.orders,
+    closedTrades: state.closedTrades,
+    equityCurve: state.equityCurve,
+    replay: {
+      ...state.replay,
+      isPlaying: false,
+      selectingCut: false,
+    },
+  };
+}
+
+function resolveDemoId(id: string): { id: string; wasLegacy: boolean } {
+  const mapped = LEGACY_DEMO_ID_MAP[id];
+  if (mapped) return { id: mapped, wasLegacy: true };
+  return { id, wasLegacy: false };
+}
+
+function restoreReplayForCandles(savedReplay: ReplayState | undefined, candles: Candle[]): ReplayState {
+  if (!savedReplay || !savedReplay.active || savedReplay.cursorTime === null) {
+    return createInitialReplayState(candles);
+  }
+  const idx = Math.max(0, findLastIndexAtOrBefore(candles, savedReplay.cursorTime));
+  return {
+    ...savedReplay,
+    stepMode: savedReplay.stepMode ?? 'timeframe',
+    isPlaying: false,
+    selectingCut: false,
+    cursorIndex: idx,
+    cursorTime: candles[idx]?.time ?? null,
+  };
+}
 
 const DEFAULT_ACCOUNT: AccountState = {
   startingBalance: 100000,
@@ -102,6 +172,8 @@ export interface TradingStore {
   timeframe: Timeframe;
   timezone: TimezoneMode;
   hydratingDataset: boolean;
+  datasetWorkspaces: Record<string, DatasetWorkspace>;
+  legacyAlignmentWarning: string | null;
 
   // --- Drawing Suite ---
   activeTool: DrawingTool;
@@ -139,6 +211,7 @@ export interface TradingStore {
   loadDataset: (meta: DatasetMeta, candles: Candle[]) => void;
   switchDemoInstrument: (instrumentId: string) => void;
   resetToDemoDataset: () => void;
+  dismissLegacyAlignmentWarning: () => void;
   setTimeframe: (tf: Timeframe) => void;
   toggleTimezone: () => void;
   triggerResetChart: () => void;
@@ -227,6 +300,8 @@ export const useTradingStore = create<TradingStore>()(
       timeframe: '15m',
       timezone: 'LOCAL',
       hydratingDataset: false,
+      datasetWorkspaces: {},
+      legacyAlignmentWarning: null,
 
       activeTool: 'cursor',
       magnetMode: true,
@@ -265,25 +340,35 @@ export const useTradingStore = create<TradingStore>()(
       hydratePersistedDataset: async () => {
         const state = get();
         if (state.datasetMeta.source === 'demo') {
-          // Ensure stale cached demo IDs upgrade cleanly to the latest 1m 6.6M dataset
-          const targetId = DEMO_INSTRUMENT_IDS.has(state.datasetMeta.id)
-            ? state.datasetMeta.id
-            : initialDemo.meta.id;
+          const { id: mappedId, wasLegacy } = resolveDemoId(state.datasetMeta.id);
+          if (wasLegacy) backupLegacyLocalState();
+          const targetId = DEMO_INSTRUMENT_IDS.has(mappedId) ? mappedId : initialDemo.meta.id;
           const fresh = targetId === initialDemo.meta.id ? initialDemo : generateDemoDataset(targetId);
           const validTfs = getAvailableTimeframes(fresh.meta.baseTimeframe);
           const tf = validTfs.includes(state.timeframe) ? state.timeframe : '15m';
-          const isSameId = targetId === state.datasetMeta.id;
+          const isSameOrMigrated = targetId === mappedId;
           const idx =
-            isSameId && state.replay.active && state.replay.cursorTime !== null
+            isSameOrMigrated && state.replay.active && state.replay.cursorTime !== null
               ? Math.max(0, findLastIndexAtOrBefore(fresh.candles, state.replay.cursorTime))
               : fresh.candles.length - 1;
-          const cutoff = isSameId && state.replay.active ? fresh.candles[idx].time : null;
+          const cutoff = isSameOrMigrated && state.replay.active ? fresh.candles[idx].time : null;
+          const nextWorkspaces = { ...state.datasetWorkspaces };
+          if (wasLegacy && nextWorkspaces[state.datasetMeta.id]) {
+            nextWorkspaces[targetId] = {
+              ...nextWorkspaces[state.datasetMeta.id],
+              datasetMeta: fresh.meta,
+            };
+          }
           set({
             datasetMeta: fresh.meta,
             baseCandles: fresh.candles,
             timeframe: tf,
             displayCandles: resampleCandles(fresh.candles, fresh.meta.baseTimeframe, tf, cutoff),
-            replay: isSameId
+            datasetWorkspaces: nextWorkspaces,
+            legacyAlignmentWarning: wasLegacy
+              ? LEGACY_ALIGNMENT_MESSAGE
+              : state.legacyAlignmentWarning,
+            replay: isSameOrMigrated
               ? {
                   ...state.replay,
                   stepMode: state.replay.stepMode ?? 'timeframe',
@@ -324,43 +409,72 @@ export const useTradingStore = create<TradingStore>()(
       },
 
       loadDataset: (meta, candles) => {
+        const state = get();
         saveCandlesToIdb(meta.id, candles);
         replayUndoStack = [];
         drawingPast = [];
         drawingFuture = [];
+
+        const nextWorkspaces: Record<string, DatasetWorkspace> = {
+          ...state.datasetWorkspaces,
+          [state.datasetMeta.id]: captureWorkspace(state),
+        };
+        const isReattachingActive = meta.id === state.datasetMeta.id;
+        const saved = isReattachingActive ? captureWorkspace(state) : nextWorkspaces[meta.id];
         const available = getAvailableTimeframes(meta.baseTimeframe);
-        const preferredTf: Timeframe = available.includes('5m') ? '5m' : available[0];
-        const display = resampleCandles(candles, meta.baseTimeframe, preferredTf);
-        const startBal = get().account.startingBalance;
+        const preferredTf: Timeframe =
+          saved && available.includes(saved.timeframe)
+            ? saved.timeframe
+            : available.includes('5m')
+              ? '5m'
+              : available[0];
+        const replay = restoreReplayForCandles(saved?.replay, candles);
+        const cutoff = replay.active ? replay.cursorTime : null;
+        const display = resampleCandles(candles, meta.baseTimeframe, preferredTf, cutoff);
+        const startBal = state.account.startingBalance;
+        const nextAccount: AccountState = saved
+          ? { ...saved.account, currency: meta.currency }
+          : {
+              ...state.account,
+              currency: meta.currency,
+              balance: startBal,
+              equity: startBal,
+              unrealizedPnL: 0,
+              realizedPnL: 0,
+            };
+        const nextPositions = saved ? saved.positions : [];
+        const marked = markToMarket(
+          nextAccount,
+          nextPositions,
+          candles[replay.cursorIndex]?.close ?? candles[candles.length - 1].close
+        );
+
         set((s) => ({
           datasetMeta: meta,
           baseCandles: candles,
           displayCandles: display,
           timeframe: preferredTf,
-          drawings: [],
+          datasetWorkspaces: nextWorkspaces,
+          drawings: saved ? saved.drawings : [],
           selectedDrawingId: null,
           canUndoDrawing: false,
           canRedoDrawing: false,
-          replay: createInitialReplayState(candles),
-          account: {
-            ...s.account,
-            currency: meta.currency,
-            balance: startBal,
-            equity: startBal,
-            unrealizedPnL: 0,
-            realizedPnL: 0,
-          },
-          positions: [],
-          orders: [],
-          closedTrades: [],
-          equityCurve: [
-            {
-              time: candles[0].time,
-              balance: startBal,
-              equity: startBal,
-              drawdownPct: 0,
-            },
-          ],
+          replay,
+          account: marked.account,
+          positions: marked.positions,
+          orders: saved ? saved.orders : [],
+          closedTrades: saved ? saved.closedTrades : [],
+          equityCurve:
+            saved && saved.equityCurve.length > 0
+              ? saved.equityCurve
+              : [
+                  {
+                    time: candles[0].time,
+                    balance: startBal,
+                    equity: startBal,
+                    drawdownPct: 0,
+                  },
+                ],
           resetChartToken: s.resetChartToken + 1,
         }));
         get().pushToast(`Loaded ${meta.name} (${candles.length.toLocaleString()} bars)`, 'success');
@@ -368,43 +482,76 @@ export const useTradingStore = create<TradingStore>()(
 
       switchDemoInstrument: (instrumentId) => {
         const state = get();
-        const { meta, candles } = generateDemoDataset(instrumentId);
+        const { id: resolvedId } = resolveDemoId(instrumentId);
+        const { meta, candles } = generateDemoDataset(resolvedId);
+        if (meta.id === state.datasetMeta.id && state.baseCandles.length > 0) {
+          return;
+        }
         replayUndoStack = [];
         drawingPast = [];
         drawingFuture = [];
+
+        const nextWorkspaces: Record<string, DatasetWorkspace> = {
+          ...state.datasetMeta ? { [state.datasetMeta.id]: captureWorkspace(state) } : {},
+        };
+        const mergedWorkspaces: Record<string, DatasetWorkspace> = {
+          ...state.datasetWorkspaces,
+          ...nextWorkspaces,
+        };
+        const saved = mergedWorkspaces[meta.id];
         const available = getAvailableTimeframes(meta.baseTimeframe);
-        const tf = available.includes(state.timeframe) ? state.timeframe : '15m';
-        const display = resampleCandles(candles, meta.baseTimeframe, tf, null);
+        const tf =
+          saved && available.includes(saved.timeframe)
+            ? saved.timeframe
+            : available.includes(state.timeframe)
+              ? state.timeframe
+              : '15m';
+        const replay = restoreReplayForCandles(saved?.replay, candles);
+        const cutoff = replay.active ? replay.cursorTime : null;
+        const display = resampleCandles(candles, meta.baseTimeframe, tf, cutoff);
         const startBal = state.account.startingBalance;
+        const baseAccount: AccountState = saved
+          ? { ...saved.account, currency: meta.currency }
+          : {
+              ...state.account,
+              currency: meta.currency,
+              balance: startBal,
+              equity: startBal,
+              unrealizedPnL: 0,
+              realizedPnL: 0,
+            };
+        const marked = markToMarket(
+          baseAccount,
+          saved ? saved.positions : [],
+          candles[replay.cursorIndex]?.close ?? candles[candles.length - 1].close
+        );
+
         set((s) => ({
           datasetMeta: meta,
           baseCandles: candles,
           displayCandles: display,
           timeframe: tf,
-          drawings: [],
+          datasetWorkspaces: mergedWorkspaces,
+          drawings: saved ? saved.drawings : [],
           selectedDrawingId: null,
           canUndoDrawing: false,
           canRedoDrawing: false,
-          replay: createInitialReplayState(candles),
-          account: {
-            ...s.account,
-            currency: meta.currency,
-            balance: startBal,
-            equity: startBal,
-            unrealizedPnL: 0,
-            realizedPnL: 0,
-          },
-          positions: [],
-          orders: [],
-          closedTrades: [],
-          equityCurve: [
-            {
-              time: candles[0].time,
-              balance: startBal,
-              equity: startBal,
-              drawdownPct: 0,
-            },
-          ],
+          replay,
+          account: marked.account,
+          positions: marked.positions,
+          orders: saved ? saved.orders : [],
+          closedTrades: saved ? saved.closedTrades : [],
+          equityCurve:
+            saved && saved.equityCurve.length > 0
+              ? saved.equityCurve
+              : [
+                  {
+                    time: candles[0].time,
+                    balance: startBal,
+                    equity: startBal,
+                    drawdownPct: 0,
+                  },
+                ],
           resetChartToken: s.resetChartToken + 1,
         }));
         get().pushToast(
@@ -414,8 +561,10 @@ export const useTradingStore = create<TradingStore>()(
       },
 
       resetToDemoDataset: () => {
-        get().switchDemoInstrument('demo_nifty50_1m_6m');
+        get().switchDemoInstrument('demo_nifty50_1m_6m_v1');
       },
+
+      dismissLegacyAlignmentWarning: () => set({ legacyAlignmentWarning: null }),
 
       setTimeframe: (tf) => {
         const state = get();
@@ -705,7 +854,15 @@ export const useTradingStore = create<TradingStore>()(
 
           curIdx += 1;
           const nextBar = state.baseCandles[curIdx];
-          const res = processBarExecution(nextBar, account, positions, orders, closedTrades, equityCurve);
+          const res = processBarExecution(
+            nextBar,
+            account,
+            positions,
+            orders,
+            closedTrades,
+            equityCurve,
+            { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+          );
           account = res.account;
           positions = res.positions;
           orders = res.orders;
@@ -909,7 +1066,8 @@ export const useTradingStore = create<TradingStore>()(
           closeQty < pos.quantity ? 'Partial Close (50%)' : 'Manual Close',
           state.account,
           state.closedTrades,
-          state.equityCurve
+          state.equityCurve,
+          { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
         );
         const nextPositions = res.updatedPosition
           ? state.positions.map((p) => (p.id === positionId ? res.updatedPosition! : p))
@@ -942,7 +1100,8 @@ export const useTradingStore = create<TradingStore>()(
           'Manual Close',
           state.account,
           state.closedTrades,
-          state.equityCurve
+          state.equityCurve,
+          { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
         );
         const nextPositions = state.positions.filter((p) => p.id !== positionId);
         const marked = markToMarket(res.account, nextPositions, bar.close);
@@ -976,7 +1135,8 @@ export const useTradingStore = create<TradingStore>()(
             'Close All',
             account,
             closedTrades,
-            equityCurve
+            equityCurve,
+            { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
           );
           account = res.account;
           closedTrades = res.closedTrades;
@@ -1079,8 +1239,40 @@ export const useTradingStore = create<TradingStore>()(
         })),
     }),
     {
-      name: 'pa-replay-state-v2',
+      name: STORAGE_KEY,
+      version: 2,
       storage: createJSONStorage(() => localStorage),
+      migrate: (persistedState: unknown, version: number) => {
+        if (!persistedState || typeof persistedState !== 'object') {
+          return persistedState as TradingStore;
+        }
+        const s = persistedState as Partial<TradingStore> & {
+          datasetMeta?: DatasetMeta;
+          datasetWorkspaces?: Record<string, DatasetWorkspace>;
+        };
+        if (version < 2) {
+          backupLegacyLocalState();
+          const workspaces: Record<string, DatasetWorkspace> = {
+            ...(s.datasetWorkspaces ?? {}),
+          };
+          let datasetMeta = s.datasetMeta;
+          let legacyAlignmentWarning = s.legacyAlignmentWarning ?? null;
+          if (datasetMeta?.source === 'demo') {
+            const { id: mappedId, wasLegacy } = resolveDemoId(datasetMeta.id);
+            if (wasLegacy) {
+              datasetMeta = { ...datasetMeta, id: mappedId };
+              legacyAlignmentWarning = LEGACY_ALIGNMENT_MESSAGE;
+            }
+          }
+          return {
+            ...s,
+            datasetMeta,
+            datasetWorkspaces: workspaces,
+            legacyAlignmentWarning,
+          } as TradingStore;
+        }
+        return s as TradingStore;
+      },
       partialize: (state) => ({
         datasetMeta: state.datasetMeta,
         timeframe: state.timeframe,
@@ -1092,6 +1284,8 @@ export const useTradingStore = create<TradingStore>()(
         orders: state.orders,
         closedTrades: state.closedTrades,
         equityCurve: state.equityCurve,
+        datasetWorkspaces: state.datasetWorkspaces,
+        legacyAlignmentWarning: state.legacyAlignmentWarning,
         replay: {
           ...state.replay,
           isPlaying: false,

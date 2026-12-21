@@ -116,6 +116,11 @@ export interface ExecutionResult {
   events: ExecutionEvent[];
 }
 
+export interface TradeTag {
+  datasetId?: string;
+  symbol?: string;
+}
+
 /**
  * Close full or partial quantity of a position and update ledger.
  */
@@ -127,7 +132,8 @@ export function closePositionInternal(
   reason: ExitReason,
   account: AccountState,
   closedTrades: ClosedTrade[],
-  equityCurve: EquityPoint[]
+  equityCurve: EquityPoint[],
+  tag?: TradeTag
 ): {
   updatedPosition: Position | null;
   account: AccountState;
@@ -147,6 +153,8 @@ export function closePositionInternal(
   const trade: ClosedTrade = {
     id: createId('trd'),
     positionId: position.id,
+    ...(tag?.datasetId ? { datasetId: tag.datasetId } : {}),
+    ...(tag?.symbol ? { symbol: tag.symbol } : {}),
     side: position.side,
     entryTime: position.entryTime,
     exitTime,
@@ -201,7 +209,8 @@ export function processBarExecution(
   inputPositions: Position[],
   inputOrders: Order[],
   inputClosedTrades: ClosedTrade[],
-  inputEquityCurve: EquityPoint[]
+  inputEquityCurve: EquityPoint[],
+  tag?: TradeTag
 ): ExecutionResult {
   let account = { ...inputAccount };
   let positions = inputPositions.map((p) => ({ ...p }));
@@ -323,7 +332,8 @@ export function processBarExecution(
         reason,
         account,
         closedTrades,
-        equityCurve
+        equityCurve,
+        tag
       );
       account = res.account;
       closedTrades = res.closedTrades;
