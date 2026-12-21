@@ -163,7 +163,10 @@ export function App() {
       {/* Modals & Toasts */}
       <GoToDateModal />
       <CsvUploadModal />
-      <SettingsModal />
+      <SettingsModal
+        cloudUser={cloud.user}
+        onCloudDatasetCleared={cloud.resetDatasetSyncState}
+      />
       <CloudSyncModal
         open={cloudModalOpen}
         onClose={() => setCloudModalOpen(false)}

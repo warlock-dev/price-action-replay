@@ -30,7 +30,7 @@ import {
   signOutCloud,
   signUpWithEmail,
 } from '../../firebase/cloudSync';
-import { DEMO_INSTRUMENT_IDS } from '../../data/sampleData';
+import { DEMO_INSTRUMENT_IDS, LEGACY_DEMO_ID_MAP } from '../../data/sampleData';
 
 interface CloudSyncModalProps {
   open: boolean;
@@ -63,6 +63,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [savedCharts, setSavedCharts] = useState<SavedChartSummary[]>([]);
 
   const pushToast = useTradingStore((s) => s.pushToast);
@@ -70,6 +71,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setConfirmOverwrite(false);
     const cfg = getSavedFirebaseConfig();
     if (cfg) {
       setConfigText(JSON.stringify(cfg, null, 2));
@@ -132,12 +134,32 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     }
   };
 
-  const handlePush = async () => {
+  const handlePush = async (force = false) => {
     if (!user) return;
     setError(null);
     setBusy(true);
     try {
       const s = useTradingStore.getState();
+      const localEmpty =
+        s.drawings.length === 0 &&
+        s.positions.length === 0 &&
+        s.orders.length === 0 &&
+        s.closedTrades.length === 0;
+      if (!force && localEmpty) {
+        const remote = await pullAllFromCloud(user.uid, s.datasetMeta.id);
+        const cloudHasData = Boolean(
+          (remote.drawings && remote.drawings.length > 0) ||
+            (remote.positions && remote.positions.length > 0) ||
+            (remote.orders && remote.orders.length > 0) ||
+            (remote.closedTrades && remote.closedTrades.length > 0)
+        );
+        if (cloudHasData) {
+          setConfirmOverwrite(true);
+          setBusy(false);
+          return;
+        }
+      }
+      setConfirmOverwrite(false);
       await pushAllToCloud(user, {
         meta: s.datasetMeta,
         timeframe: s.timeframe,
@@ -164,15 +186,22 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const handlePull = async (overrideChartId?: string) => {
     if (!user) return;
     setError(null);
+    setConfirmOverwrite(false);
     setBusy(true);
     try {
       const store = useTradingStore.getState();
-      const targetId = overrideChartId ?? store.datasetMeta.id;
-      if (overrideChartId && DEMO_INSTRUMENT_IDS.has(overrideChartId) && overrideChartId !== store.datasetMeta.id) {
-        store.switchDemoInstrument(overrideChartId);
+      const rawTargetId = overrideChartId ?? store.datasetMeta.id;
+      const resolvedTargetId = LEGACY_DEMO_ID_MAP[rawTargetId] ?? rawTargetId;
+      if (
+        overrideChartId &&
+        DEMO_INSTRUMENT_IDS.has(resolvedTargetId) &&
+        resolvedTargetId !== store.datasetMeta.id
+      ) {
+        store.switchDemoInstrument(resolvedTargetId);
       }
-      const res = await pullAllFromCloud(user.uid, targetId);
+      const res = await pullAllFromCloud(user.uid, rawTargetId);
       store.applyCloudSnapshot({
+        datasetId: resolvedTargetId,
         account: res.account ?? undefined,
         positions: res.positions ?? undefined,
         orders: res.orders ?? undefined,
@@ -415,7 +444,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   disabled={busy}
-                  onClick={handlePush}
+                  onClick={() => handlePush(false)}
                   className="py-2 rounded bg-[#26a69a] hover:bg-[#2bbd9e] text-white font-medium flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   <CloudUpload className="w-4 h-4" />
@@ -431,12 +460,37 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 </button>
               </div>
 
+              {confirmOverwrite && (
+                <div className="p-2.5 rounded border border-[#f59e0b]/40 bg-[#f59e0b]/10 text-[11px] text-[#fcd34d] space-y-2">
+                  <div>
+                    Your local dataset is empty, but Firebase Cloud already has drawings or journal entries for this dataset. Overwrite cloud data anyway?
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmOverwrite(false)}
+                      className="px-2.5 py-1 rounded text-[#d1d4dc] hover:bg-[#2a2e39]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handlePush(true)}
+                      className="px-2.5 py-1 rounded bg-[#f59e0b] hover:bg-[#d97706] text-[#131722] font-semibold"
+                    >
+                      Overwrite Cloud
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Auto-Sync Toggle */}
               <label className="flex items-center justify-between px-3 py-2 rounded bg-[#131722] border border-[#2a2e39] cursor-pointer">
                 <div>
                   <div className="font-medium text-[#e2e8f0]">Auto-Sync Drawings &amp; Journal</div>
                   <div className="text-[10px] text-[#787b86]">
-                    Saves automatically ~2.5s after edits or trades
+                    Off by default. When enabled, saves ~2.5s after edits or trades once initial pull completes.
                   </div>
                 </div>
                 <input

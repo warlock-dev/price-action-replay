@@ -269,4 +269,48 @@ describe('Phase 1.2: per-dataset workspace isolation & legacy migration', () => 
     expect(state.closedTrades.map((t) => t.id)).toEqual(['legacy-trd-1']);
     expect(state.legacyAlignmentWarning).toBeTruthy();
   });
+
+  it('applyCloudSnapshot with a different datasetId does not mix into the active instrument', async () => {
+    const useTradingStore = await loadFreshStore();
+    const s0 = useTradingStore.getState();
+    const niftyId = s0.datasetMeta.id;
+    s0.addDrawing(makeSampleDrawing('nifty-local-1', s0.baseCandles[0].time, 23100));
+
+    useTradingStore.getState().applyCloudSnapshot({
+      datasetId: 'demo_banknifty_1m_6m_v1',
+      drawings: [makeSampleDrawing('bnf-cloud-1', s0.baseCandles[0].time, 50000)],
+      closedTrades: [
+        {
+          id: 'bnf-trd-1',
+          positionId: 'bnf-pos-1',
+          datasetId: 'demo_banknifty_1m_6m_v1',
+          symbol: 'BANKNIFTY',
+          side: 'buy',
+          entryTime: s0.baseCandles[0].time,
+          exitTime: s0.baseCandles[1].time,
+          entryPrice: 50000,
+          exitPrice: 50100,
+          quantity: 30,
+          grossPnL: 3000,
+          commission: 20,
+          netPnL: 2980,
+          rMultiple: 1.2,
+          exitReason: 'Take Profit',
+          equityAfter: 102980,
+        },
+      ],
+    });
+
+    // Active NIFTY50 must remain completely untouched
+    const niftyNow = useTradingStore.getState();
+    expect(niftyNow.datasetMeta.id).toBe(niftyId);
+    expect(niftyNow.drawings.map((d) => d.id)).toEqual(['nifty-local-1']);
+    expect(niftyNow.closedTrades).toHaveLength(0);
+
+    // Switching to BANKNIFTY should reveal its isolated cloud snapshot
+    useTradingStore.getState().switchDemoInstrument('demo_banknifty_1m_6m_v1');
+    const bnfNow = useTradingStore.getState();
+    expect(bnfNow.drawings.map((d) => d.id)).toEqual(['bnf-cloud-1']);
+    expect(bnfNow.closedTrades.map((t) => t.id)).toEqual(['bnf-trd-1']);
+  });
 });

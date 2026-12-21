@@ -282,6 +282,7 @@ export interface TradingStore {
   setSettingsModalOpen: (open: boolean) => void;
   setGoToDateOpen: (open: boolean) => void;
   applyCloudSnapshot: (snap: Partial<{
+    datasetId: string;
     account: AccountState;
     positions: Position[];
     orders: Order[];
@@ -1208,7 +1209,7 @@ export const useTradingStore = create<TradingStore>()(
           closedTrades: [],
           equityCurve: [
             {
-              time: bar?.time ?? state.baseCandles[0].time,
+              time: bar?.time ?? state.baseCandles[0]?.time ?? state.datasetMeta.startTime,
               balance: startBal,
               equity: startBal,
               drawdownPct: 0,
@@ -1234,12 +1235,42 @@ export const useTradingStore = create<TradingStore>()(
 
       applyCloudSnapshot: (snap) => {
         const state = get();
+        const targetId = snap.datasetId ? resolveDemoId(snap.datasetId).id : state.datasetMeta.id;
+
+        if (targetId !== state.datasetMeta.id) {
+          const existing = state.datasetWorkspaces[targetId];
+          const demoMeta =
+            DEMO_INSTRUMENT_IDS.has(targetId) ? generateDemoDataset(targetId).meta : undefined;
+          const baseMeta = existing?.datasetMeta ?? demoMeta;
+          if (!baseMeta) return;
+          const nextWorkspace: DatasetWorkspace = {
+            datasetMeta: baseMeta,
+            timeframe: snap.timeframe ?? existing?.timeframe ?? '15m',
+            drawings: snap.drawings ?? existing?.drawings ?? [],
+            account: snap.account
+              ? { ...(existing?.account ?? DEFAULT_ACCOUNT), ...snap.account }
+              : existing?.account ?? { ...DEFAULT_ACCOUNT, currency: baseMeta.currency },
+            positions: snap.positions ?? existing?.positions ?? [],
+            orders: snap.orders ?? existing?.orders ?? [],
+            closedTrades: snap.closedTrades ?? existing?.closedTrades ?? [],
+            equityCurve: snap.equityCurve ?? existing?.equityCurve ?? [],
+            replay: existing?.replay ?? createInitialReplayState([]),
+          };
+          set({
+            datasetWorkspaces: {
+              ...state.datasetWorkspaces,
+              [targetId]: nextWorkspace,
+            },
+          });
+          return;
+        }
+
         const validTfs = getAvailableTimeframes(state.datasetMeta.baseTimeframe);
         const nextTf =
           snap.timeframe && validTfs.includes(snap.timeframe) ? snap.timeframe : state.timeframe;
         const cutoff = state.replay.active ? state.replay.cursorTime : null;
         const nextDisplay =
-          nextTf !== state.timeframe
+          nextTf !== state.timeframe && state.baseCandles.length > 0
             ? resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, nextTf, cutoff)
             : state.displayCandles;
         set({

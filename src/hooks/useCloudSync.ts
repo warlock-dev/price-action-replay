@@ -94,6 +94,7 @@ export function useCloudSync(configVersion: number) {
           store.positions.length > 0 || store.orders.length > 0 || store.closedTrades.length > 0;
 
         store.applyCloudSnapshot({
+          datasetId,
           account: !hasLocalJournal && pulled.account ? pulled.account : undefined,
           drawings: mergedDrawings,
           positions: mergedPositions,
@@ -210,6 +211,11 @@ export function useCloudSync(configVersion: number) {
     }
   };
 
+  const resetDatasetSyncState = (datasetId: string) => {
+    cloudJournalHasDataRef.current[datasetId] = false;
+    prevTradesIdsRef.current = new Set();
+  };
+
   return {
     user,
     syncStatus,
@@ -217,5 +223,6 @@ export function useCloudSync(configVersion: number) {
     autoSync,
     toggleAutoSync,
     markSynced,
+    resetDatasetSyncState,
   };
 }

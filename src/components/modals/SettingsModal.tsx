@@ -1,14 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Settings, X } from 'lucide-react';
+import { AlertCircle, RotateCcw, Settings, X } from 'lucide-react';
+import { User } from 'firebase/auth';
 import { useTradingStore } from '../../store/useTradingStore';
+import { deleteCloudDatasetJournal } from '../../firebase/cloudSync';
 import { CurrencyCode, FillAssumption } from '../../types/trading';
 
-export const SettingsModal: React.FC = () => {
+interface SettingsModalProps {
+  cloudUser?: User | null;
+  onCloudDatasetCleared?: (datasetId: string) => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  cloudUser = null,
+  onCloudDatasetCleared,
+}) => {
   const open = useTradingStore((s) => s.settingsModalOpen);
   const setOpen = useTradingStore((s) => s.setSettingsModalOpen);
   const account = useTradingStore((s) => s.account);
+  const datasetMeta = useTradingStore((s) => s.datasetMeta);
   const updateAccountSettings = useTradingStore((s) => s.updateAccountSettings);
   const resetAccount = useTradingStore((s) => s.resetAccount);
+  const pushToast = useTradingStore((s) => s.pushToast);
 
   const [startingBalance, setStartingBalance] = useState(String(account.startingBalance));
   const [currency, setCurrency] = useState<CurrencyCode>(account.currency);
@@ -16,6 +28,10 @@ export const SettingsModal: React.FC = () => {
   const [commission, setCommission] = useState(String(account.commissionPerOrder));
   const [slippage, setSlippage] = useState(String(account.slippagePoints));
   const [fillAssumption, setFillAssumption] = useState<FillAssumption>(account.fillAssumption);
+  const [confirmingReset, setConfirmingReset] = useState(false);
+  const [deleteFromCloud, setDeleteFromCloud] = useState(true);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -25,10 +41,36 @@ export const SettingsModal: React.FC = () => {
       setCommission(String(account.commissionPerOrder));
       setSlippage(String(account.slippagePoints));
       setFillAssumption(account.fillAssumption);
+      setConfirmingReset(false);
+      setDeleteFromCloud(true);
+      setResetError(null);
+      setResetBusy(false);
     }
   }, [open, account]);
 
   if (!open) return null;
+
+  const handleConfirmReset = async () => {
+    setResetError(null);
+    setResetBusy(true);
+    try {
+      if (cloudUser && deleteFromCloud) {
+        await deleteCloudDatasetJournal(cloudUser.uid, datasetMeta.id);
+        onCloudDatasetCleared?.(datasetMeta.id);
+        pushToast(`Deleted ${datasetMeta.symbol} trades & journal from Firebase Cloud`, 'info');
+      }
+      resetAccount({
+        startingBalance: Math.max(100, Number(startingBalance) || 100000),
+        currency,
+      });
+      setConfirmingReset(false);
+      setOpen(false);
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Failed to delete cloud journal.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,24 +201,66 @@ export const SettingsModal: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-2 border-t border-[#2a2e39] flex items-center justify-between">
-            <span className="text-[10.5px] text-[#787b86]">
-              Clears open positions, orders & trade history
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                resetAccount({
-                  startingBalance: Math.max(100, Number(startingBalance) || 100000),
-                  currency,
-                });
-                setOpen(false);
-              }}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#ef5350]/15 hover:bg-[#ef5350]/25 text-[#f87171] text-[11px] font-medium"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Reset Ledger
-            </button>
+          <div className="pt-2 border-t border-[#2a2e39] space-y-2">
+            {!confirmingReset ? (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] text-[#787b86]">
+                  Clears {datasetMeta.symbol} positions, orders &amp; trade history
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetError(null);
+                    setConfirmingReset(true);
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#ef5350]/15 hover:bg-[#ef5350]/25 text-[#f87171] text-[11px] font-medium shrink-0"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset Ledger
+                </button>
+              </div>
+            ) : (
+              <div className="p-2.5 rounded border border-[#ef5350]/40 bg-[#ef5350]/10 space-y-2">
+                <div className="text-[11px] text-[#fca5a5] font-medium">
+                  Reset ledger for <strong>{datasetMeta.symbol}</strong>? This clears open positions, orders, and trade history for this dataset.
+                </div>
+                {cloudUser && (
+                  <label className="flex items-center gap-2 text-[10.5px] text-[#e2e8f0] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteFromCloud}
+                      onChange={(e) => setDeleteFromCloud(e.target.checked)}
+                      className="accent-[#ef5350]"
+                    />
+                    <span>Also delete this dataset&apos;s trades &amp; journal from Firebase Cloud</span>
+                  </label>
+                )}
+                {resetError && (
+                  <div className="flex items-center gap-1.5 text-[10.5px] text-[#fca5a5]">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{resetError}</span>
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={() => setConfirmingReset(false)}
+                    className="px-2.5 py-1 rounded text-[11px] text-[#9ca3af] hover:text-[#e2e8f0] hover:bg-[#2a2e39]"
+                  >
+                    Keep Data
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetBusy}
+                    onClick={handleConfirmReset}
+                    className="px-2.5 py-1 rounded bg-[#ef5350] hover:bg-[#dc2626] text-white text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    {resetBusy ? 'Resetting…' : 'Confirm Reset'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
