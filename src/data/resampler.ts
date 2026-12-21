@@ -1,0 +1,111 @@
+import { ALL_TIMEFRAMES, Candle, TIMEFRAME_SECONDS, Timeframe } from '../types/trading';
+
+/**
+ * Returns timeframes valid for a dataset with given baseTimeframe
+ * (never down-samples below the source resolution).
+ */
+export function getAvailableTimeframes(baseTimeframe: Timeframe): Timeframe[] {
+  const baseSec = TIMEFRAME_SECONDS[baseTimeframe];
+  return ALL_TIMEFRAMES.filter((tf) => TIMEFRAME_SECONDS[tf] >= baseSec);
+}
+
+/**
+ * Computes the aggregated bucket start timestamp (Unix seconds UTC).
+ * Intraday buckets align cleanly to Unix epoch multiples; daily aligns to UTC midnight.
+ */
+function getBucketStart(unixSec: number, tfSec: number): number {
+  return Math.floor(unixSec / tfSec) * tfSec;
+}
+
+/**
+ * Aggregates lower-timeframe OHLCV candles into a higher timeframe on the fly
+ * using canonical rules: First Open, Max High, Min Low, Last Close, Sum Volume.
+ *
+ * When `cutoffTime` is supplied (during Bar Replay), only base candles with
+ * `candle.time <= cutoffTime` are aggregated — automatically building the live
+ * developing higher-timeframe candle without leaking future price action!
+ */
+export function resampleCandles(
+  baseCandles: Candle[],
+  baseTimeframe: Timeframe,
+  targetTimeframe: Timeframe,
+  cutoffTime: number | null = null
+): Candle[] {
+  if (baseCandles.length === 0) return [];
+
+  const baseSec = TIMEFRAME_SECONDS[baseTimeframe];
+  const targetSec = TIMEFRAME_SECONDS[targetTimeframe];
+
+  // Fast path: slice only if no resampling needed
+  if (targetSec <= baseSec) {
+    if (cutoffTime === null) return baseCandles;
+    const endIdx = findLastIndexAtOrBefore(baseCandles, cutoffTime);
+    return endIdx < 0 ? [] : baseCandles.slice(0, endIdx + 1);
+  }
+
+  const endIdx = cutoffTime === null ? baseCandles.length - 1 : findLastIndexAtOrBefore(baseCandles, cutoffTime);
+  if (endIdx < 0) return [];
+
+  const out: Candle[] = [];
+  let currentBucket = -1;
+  let agg: Candle | null = null;
+
+  for (let i = 0; i <= endIdx; i++) {
+    const c = baseCandles[i];
+    const bucket = getBucketStart(c.time, targetSec);
+
+    if (bucket !== currentBucket) {
+      if (agg) out.push(agg);
+      currentBucket = bucket;
+      agg = {
+        time: bucket,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      };
+    } else if (agg) {
+      if (c.high > agg.high) agg.high = c.high;
+      if (c.low < agg.low) agg.low = c.low;
+      agg.close = c.close;
+      agg.volume += c.volume;
+    }
+  }
+
+  if (agg) out.push(agg);
+  return out;
+}
+
+/**
+ * Binary search returning the largest index i where candles[i].time <= time.
+ * Returns -1 if all candles are strictly after `time`.
+ */
+export function findLastIndexAtOrBefore(candles: Candle[], time: number): number {
+  let lo = 0;
+  let hi = candles.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (candles[mid].time <= time) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+/**
+ * Binary search returning the index of the nearest candle by timestamp.
+ */
+export function findNearestCandleIndex(candles: Candle[], time: number): number {
+  if (candles.length === 0) return -1;
+  const idx = findLastIndexAtOrBefore(candles, time);
+  if (idx < 0) return 0;
+  if (idx >= candles.length - 1) return candles.length - 1;
+  const d0 = Math.abs(candles[idx].time - time);
+  const d1 = Math.abs(candles[idx + 1].time - time);
+  return d0 <= d1 ? idx : idx + 1;
+}

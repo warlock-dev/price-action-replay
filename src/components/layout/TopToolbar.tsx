@@ -1,0 +1,182 @@
+import React from 'react';
+import {
+  Clock,
+  PanelBottom,
+  PanelRight,
+  RotateCcw,
+  Scissors,
+  Settings,
+  Upload,
+} from 'lucide-react';
+import { useTradingStore } from '../../store/useTradingStore';
+import { getAvailableTimeframes } from '../../data/resampler';
+import { formatMoney, getLocalTimezoneLabel } from '../../utils/format';
+
+export const TopToolbar: React.FC = () => {
+  const datasetMeta = useTradingStore((s) => s.datasetMeta);
+  const timeframe = useTradingStore((s) => s.timeframe);
+  const setTimeframe = useTradingStore((s) => s.setTimeframe);
+  const timezone = useTradingStore((s) => s.timezone);
+  const toggleTimezone = useTradingStore((s) => s.toggleTimezone);
+  const replay = useTradingStore((s) => s.replay);
+  const enterCutMode = useTradingStore((s) => s.enterCutMode);
+  const exitReplay = useTradingStore((s) => s.exitReplay);
+  const account = useTradingStore((s) => s.account);
+  const setCsvModalOpen = useTradingStore((s) => s.setCsvModalOpen);
+  const setSettingsModalOpen = useTradingStore((s) => s.setSettingsModalOpen);
+  const orderTicketOpen = useTradingStore((s) => s.orderTicketOpen);
+  const setOrderTicketOpen = useTradingStore((s) => s.setOrderTicketOpen);
+  const bottomDrawerOpen = useTradingStore((s) => s.bottomDrawerOpen);
+  const setBottomDrawerOpen = useTradingStore((s) => s.setBottomDrawerOpen);
+  const triggerResetChart = useTradingStore((s) => s.triggerResetChart);
+
+  const availableTfs = getAvailableTimeframes(datasetMeta.baseTimeframe);
+  const localTzLabel = getLocalTimezoneLabel();
+  const netDelta = account.equity - account.startingBalance;
+
+  return (
+    <header className="h-11 shrink-0 bg-[#1e222d] border-b border-[#2a2e39] px-2.5 flex items-center justify-between gap-2 z-30">
+      {/* Left group: Brand + Dataset + Timeframes */}
+      <div className="flex items-center gap-2 min-w-0">
+        {/* Compact Brand */}
+        <div className="flex items-center gap-1.5 pr-2 border-r border-[#2a2e39]">
+          <div className="w-6 h-6 rounded bg-gradient-to-br from-[#2962ff] to-[#26a69a] flex items-center justify-center shadow-sm">
+            <span className="text-[10px] font-bold text-white tracking-tighter">PA</span>
+          </div>
+          <span className="font-semibold text-[#e2e8f0] text-[12px] hidden sm:inline tracking-tight">
+            PA Replay
+          </span>
+        </div>
+
+        {/* Symbol & CSV Upload Trigger */}
+        <button
+          onClick={() => setCsvModalOpen(true)}
+          title="Upload Historical OHLCV CSV"
+          className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[#d1d4dc] transition-colors"
+        >
+          <span className="font-semibold text-[11.5px] tracking-tight truncate max-w-[110px]">
+            {datasetMeta.symbol}
+          </span>
+          <span className="text-[10px] text-[#787b86] font-mono hidden md:inline">
+            {datasetMeta.baseTimeframe}
+          </span>
+          <Upload className="w-3.5 h-3.5 text-[#5b8cff] ml-0.5" />
+        </button>
+
+        {/* Timeframe Switcher */}
+        <div className="flex items-center bg-[#131722] border border-[#2a2e39] rounded p-0.5">
+          {availableTfs.map((tf) => (
+            <button
+              key={tf}
+              onClick={() => setTimeframe(tf)}
+              className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
+                timeframe === tf
+                  ? 'bg-[#2962ff] text-white font-semibold'
+                  : 'text-[#9ca3af] hover:text-[#e2e8f0] hover:bg-[#252936]'
+              }`}
+            >
+              {tf}
+            </button>
+          ))}
+        </div>
+
+        {/* Replay Cut Trigger */}
+        <div className="pl-1.5 border-l border-[#2a2e39] flex items-center gap-1">
+          {replay.active ? (
+            <button
+              onClick={exitReplay}
+              title="Exit Bar Replay and show full dataset"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#ef5350]/15 hover:bg-[#ef5350]/25 border border-[#ef5350]/40 text-[#f87171] text-[11px] font-medium transition-colors"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>Exit Replay</span>
+            </button>
+          ) : (
+            <button
+              onClick={enterCutMode}
+              title="Start Bar Replay (select any historical candle to cut)"
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
+                replay.selectingCut
+                  ? 'bg-[#2962ff] border-[#2962ff] text-white'
+                  : 'bg-[#2962ff]/12 hover:bg-[#2962ff]/22 border-[#2962ff]/40 text-[#5b8cff]'
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>Replay</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Right group: Equity Summary + Timezone + Layout toggles */}
+      <div className="flex items-center gap-2 shrink-0">
+        {/* Compact Paper Account Equity Pill */}
+        <div className="hidden lg:flex items-center gap-3 px-2.5 py-1 rounded bg-[#131722] border border-[#2a2e39] text-[11px] font-mono tabular-nums">
+          <div className="flex items-center gap-1">
+            <span className="text-[#787b86]">Equity</span>
+            <span className="text-[#e2e8f0] font-semibold">
+              {formatMoney(account.equity, account.currency, { decimals: 0 })}
+            </span>
+          </div>
+          <div className="w-px h-3 bg-[#2a2e39]" />
+          <div className="flex items-center gap-1">
+            <span className="text-[#787b86]">Net</span>
+            <span className={netDelta >= 0 ? 'text-[#26a69a] font-medium' : 'text-[#ef5350] font-medium'}>
+              {formatMoney(netDelta, account.currency, { signed: true, decimals: 0 })}
+            </span>
+          </div>
+        </div>
+
+        {/* UTC / Local (IST) Toggle */}
+        <button
+          onClick={toggleTimezone}
+          title="Toggle display timezone (UTC / Local)"
+          className="flex items-center gap-1 px-2 py-1 rounded bg-[#131722] hover:bg-[#252936] border border-[#2a2e39] text-[11px] font-mono text-[#9ca3af] hover:text-[#e2e8f0] transition-colors"
+        >
+          <Clock className="w-3.5 h-3.5 text-[#787b86]" />
+          <span>{timezone === 'UTC' ? 'UTC' : localTzLabel}</span>
+        </button>
+
+        {/* Reset Chart View */}
+        <button
+          onClick={triggerResetChart}
+          title="Reset Chart Scale & View"
+          className="p-1.5 rounded hover:bg-[#2a2e39] text-[#9ca3af] hover:text-[#e2e8f0] transition-colors"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Toggle Bottom Journal Drawer */}
+        <button
+          onClick={() => setBottomDrawerOpen(!bottomDrawerOpen)}
+          title="Toggle Trade Journal & Analytics Drawer"
+          className={`p-1.5 rounded transition-colors ${
+            bottomDrawerOpen ? 'bg-[#2a2e39] text-[#e2e8f0]' : 'text-[#9ca3af] hover:text-[#e2e8f0] hover:bg-[#2a2e39]'
+          }`}
+        >
+          <PanelBottom className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Toggle Right Order Ticket */}
+        <button
+          onClick={() => setOrderTicketOpen(!orderTicketOpen)}
+          title="Toggle Order Execution Panel"
+          className={`p-1.5 rounded transition-colors ${
+            orderTicketOpen ? 'bg-[#2a2e39] text-[#e2e8f0]' : 'text-[#9ca3af] hover:text-[#e2e8f0] hover:bg-[#2a2e39]'
+          }`}
+        >
+          <PanelRight className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Account & Simulator Settings */}
+        <button
+          onClick={() => setSettingsModalOpen(true)}
+          title="Account & Simulation Settings"
+          className="p-1.5 rounded hover:bg-[#2a2e39] text-[#9ca3af] hover:text-[#e2e8f0] transition-colors"
+        >
+          <Settings className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </header>
+  );
+};
