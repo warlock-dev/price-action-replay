@@ -167,6 +167,7 @@ export const TradingChart: React.FC = () => {
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
+    prevDataRef.current = { length: 0, firstTime: 0, lastTime: 0, tf: '', dsId: '' };
     setChartInstance(chart);
     setSeriesInstance(candleSeries);
 
@@ -237,11 +238,16 @@ export const TradingChart: React.FC = () => {
       prev.tf === timeframe &&
       prev.firstTime === firstTime &&
       displayCandles.length >= prev.length &&
-      displayCandles.length - prev.length <= 2;
+      displayCandles.length - prev.length <= 2 &&
+      last.time >= prev.lastTime;
 
     if (isSameStream && prev.length > 0) {
       // Incremental bar update (ultra-fast 60fps replay tick!)
-      const startIdx = Math.max(0, displayCandles.length - 2);
+      // Only touch bars at or after prev.lastTime — lightweight-charts throws if updating older timestamps.
+      let startIdx = displayCandles.length - 1;
+      while (startIdx > 0 && displayCandles[startIdx - 1].time >= prev.lastTime) {
+        startIdx -= 1;
+      }
       for (let i = startIdx; i < displayCandles.length; i++) {
         const c = displayCandles[i];
         cSeries.update({
