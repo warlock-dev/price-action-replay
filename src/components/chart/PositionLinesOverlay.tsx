@@ -119,6 +119,7 @@ export const PositionLinesOverlay: React.FC<PositionLinesOverlayProps> = ({
 
   return (
     <div
+      data-ui-overlay="true"
       className="absolute inset-0 pointer-events-none z-20 overflow-hidden"
       onPointerMove={() => {
         if (!dragging) return;

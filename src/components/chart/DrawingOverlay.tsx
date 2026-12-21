@@ -22,9 +22,13 @@ import {
   hexToRgba,
   hitTestDrawing,
   hitTestHandle,
+  normalizeDrawing,
   priceToY,
   snapAnchorToOhlc,
+  timeToLogical,
   timeToX,
+  translateDrawing,
+  xToLogical,
   xToTime,
   yToPrice,
 } from './drawingMath';
@@ -47,6 +51,7 @@ type InteractionState =
       current: AnchorPoint;
       startedAtPx: { x: number; y: number };
       dragged: boolean;
+      pointerId: number;
     }
   | {
       mode: 'dragging-handle';
@@ -54,13 +59,16 @@ type InteractionState =
       handleId: string;
       snapshot: DrawingObject[];
       original: DrawingObject;
+      pointerId: number;
     }
   | {
       mode: 'moving-drawing';
       drawingId: string;
-      startAnchor: AnchorPoint;
+      startPx: { x: number; y: number };
+      startLogical: number;
       snapshot: DrawingObject[];
       original: DrawingObject;
+      pointerId: number;
     };
 
 function applyLineStyle(ctx2d: CanvasRenderingContext2D, style: LineStyle) {
@@ -115,10 +123,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
   const displayCandles = useTradingStore((s) => s.displayCandles);
   const timeframe = useTradingStore((s) => s.timeframe);
 
-  /**
-   * Computes exact plot pane dimensions from lightweight-charts `paneSize()`.
-   * Guarantees zero drawing bleed onto the right price scale or bottom time scale.
-   */
   const getCoordCtx = useCallback((): ChartCoordContext | null => {
     if (!chart || !series || width <= 0 || height <= 0) return null;
     const state = useTradingStore.getState();
@@ -167,6 +171,28 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     c2d.restore();
   };
 
+  const drawHandles = (
+    c2d: CanvasRenderingContext2D,
+    ctx: ChartCoordContext,
+    d: DrawingObject
+  ) => {
+    const handles = getDrawingHandles(ctx, d);
+    c2d.save();
+    c2d.beginPath();
+    c2d.rect(0, 0, ctx.plotW, ctx.plotH);
+    c2d.clip();
+    for (const h of handles) {
+      c2d.fillStyle = '#131722';
+      c2d.strokeStyle = '#2962ff';
+      c2d.lineWidth = 2;
+      c2d.beginPath();
+      c2d.arc(h.x, h.y, 5, 0, Math.PI * 2);
+      c2d.fill();
+      c2d.stroke();
+    }
+    c2d.restore();
+  };
+
   const renderDrawingObject = useCallback(
     (
       c2d: CanvasRenderingContext2D,
@@ -179,7 +205,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       const precision = state.datasetMeta.pricePrecision;
       const { plotW, plotH } = ctx;
 
-      // Clip ALL drawing geometry strictly inside the candlestick plot pane
       c2d.save();
       c2d.beginPath();
       c2d.rect(0, 0, plotW, plotH);
@@ -234,9 +259,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           }
           c2d.restore();
           drawPricePill(c2d, ctx, y, d.anchor.price, d.color, precision);
-          if (isSelected && !d.locked) {
-            drawHandles(c2d, ctx, d);
-          }
+          if (isSelected && !d.locked) drawHandles(c2d, ctx, d);
           return;
         }
 
@@ -310,10 +333,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           c2d.fillRect(left, top, rw, rh);
 
           c2d.strokeStyle = hexToRgba(d.borderColor, isSelected ? 1 : 0.85);
-          c2d.lineWidth = isSelected ? d.borderWidth + 0.5 : d.borderWidth;
+          c2d.lineWidth = isSelected ? d.borderWidth + 0.6 : d.borderWidth;
           c2d.strokeRect(left + 0.5, top + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
 
-          // 50% Equilibrium midline (pure price action zone midpoint)
           if (rh >= 16) {
             c2d.strokeStyle = hexToRgba(d.borderColor, 0.4);
             c2d.lineWidth = 1;
@@ -430,21 +452,18 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             state.account.defaultRiskPercent
           );
 
-          // Reward box
           c2d.fillStyle = 'rgba(38, 166, 154, 0.22)';
           c2d.fillRect(left, Math.min(yE, yTP), rw, Math.abs(yTP - yE));
           c2d.strokeStyle = 'rgba(38, 166, 154, 0.85)';
           c2d.lineWidth = 1;
           c2d.strokeRect(left + 0.5, Math.min(yE, yTP) + 0.5, rw - 1, Math.abs(yTP - yE));
 
-          // Risk box
           c2d.fillStyle = 'rgba(239, 83, 80, 0.22)';
           c2d.fillRect(left, Math.min(yE, ySL), rw, Math.abs(ySL - yE));
           c2d.strokeStyle = 'rgba(239, 83, 80, 0.85)';
           c2d.lineWidth = 1;
           c2d.strokeRect(left + 0.5, Math.min(yE, ySL) + 0.5, rw - 1, Math.abs(ySL - yE));
 
-          // Entry line
           c2d.strokeStyle = '#d1d4dc';
           c2d.lineWidth = 1.5;
           c2d.beginPath();
@@ -499,28 +518,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     []
   );
 
-  const drawHandles = (
-    c2d: CanvasRenderingContext2D,
-    ctx: ChartCoordContext,
-    d: DrawingObject
-  ) => {
-    const handles = getDrawingHandles(ctx, d);
-    c2d.save();
-    c2d.beginPath();
-    c2d.rect(0, 0, ctx.plotW, ctx.plotH);
-    c2d.clip();
-    for (const h of handles) {
-      c2d.fillStyle = '#131722';
-      c2d.strokeStyle = '#2962ff';
-      c2d.lineWidth = 2;
-      c2d.beginPath();
-      c2d.arc(h.x, h.y, 4.5, 0, Math.PI * 2);
-      c2d.fill();
-      c2d.stroke();
-    }
-    c2d.restore();
-  };
-
   const buildTempDrawing = useCallback(
     (tool: DrawingTool, start: AnchorPoint, end: AnchorPoint): DrawingObject | null => {
       const base = {
@@ -534,7 +531,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
 
       switch (tool) {
         case 'rectangle':
-          return {
+          return normalizeDrawing({
             ...base,
             type: 'rectangle',
             start,
@@ -543,10 +540,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
             fillOpacity: 0.2,
             borderColor: '#5b8cff',
             borderWidth: 1,
-            extendRight: false, // Stays strictly where drawn — toggle Extend → in toolbar!
+            extendRight: false,
             labelPosition: 'top-left',
             textColor: '#e2e8f0',
-          } as RectangleDrawing;
+          } as RectangleDrawing);
         case 'trendline':
           return {
             ...base,
@@ -631,7 +628,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       if (temp) renderDrawingObject(c2d, coordCtx, temp, true);
     }
 
-    // 3. Replay Cut Tool vertical scissors preview strictly inside plot pane
+    // 3. Replay Cut Tool vertical scissors preview
     if (state.replay.selectingCut && hoverRef.current) {
       const hx = Math.min(coordCtx.plotW, Math.max(0, hoverRef.current.x));
       c2d.save();
@@ -650,7 +647,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       c2d.stroke();
       c2d.setLineDash([]);
 
-      const txt = 'Click to cut & start replay';
+      const txt = 'Tap/Click to start replay';
       c2d.font = '600 11px Inter, sans-serif';
       const tw = c2d.measureText(txt).width + 16;
       const bx = hx + tw + 12 > coordCtx.plotW ? hx - tw - 8 : hx + 8;
@@ -664,7 +661,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       c2d.restore();
     }
 
-    // 4. Magnet snap ring indicator (strictly inside plot pane)
+    // 4. Magnet snap indicator ring
     if (
       hoverRef.current?.snapped &&
       state.activeTool !== 'cursor' &&
@@ -696,7 +693,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     });
   }, [renderFrame]);
 
-  // Clear stuck creation previews when switching back to cursor / pressing Escape
   useEffect(() => {
     if (activeTool === 'cursor' && interactionRef.current.mode === 'creating') {
       interactionRef.current = { mode: 'none' };
@@ -704,7 +700,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     }
   }, [activeTool, scheduleRender]);
 
-  // Re-render when drawings, candles, timeframe, or sizes change
   useEffect(() => {
     scheduleRender();
   }, [
@@ -719,7 +714,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     scheduleRender,
   ]);
 
-  // Subscribe to chart pan/zoom
   useEffect(() => {
     if (!chart) return;
     const ts = chart.timeScale();
@@ -743,18 +737,212 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     (tool: DrawingTool, start: AnchorPoint, end: AnchorPoint) => {
       const temp = buildTempDrawing(tool, start, end);
       if (!temp) return;
-      const finalDrawing: DrawingObject = {
+      const finalDrawing = normalizeDrawing({
         ...temp,
         id: createId('drw'),
         createdAt: Date.now(),
         zIndex: useTradingStore.getState().drawings.length + 1,
-      };
+      });
       useTradingStore.getState().addDrawing(finalDrawing);
     },
     [buildTempDrawing]
   );
 
-  // Global window pointermove / pointerup for active drag, resize, or two-point creation
+  /**
+   * Core pointer-down handler shared by BOTH:
+   *  - Direct canvas pointerdown (when a drawing/cut tool is active)
+   *  - Capture-phase stage pointerdown (so TOUCH & MOUSE can ALWAYS select,
+   *    move, or resize existing drawings on phone AND desktop without blocking
+   *    empty-chart pan/pinch/zoom!)
+   */
+  const tryStartInteraction = useCallback(
+    (e: PointerEvent, fromCapture: boolean): boolean => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return false;
+      const coordCtx = getCoordCtx();
+      if (!coordCtx) return false;
+
+      const { x, y } = getLocalCoordsFromClient(e.clientX, e.clientY);
+      if (x < 0 || y < 0 || x > coordCtx.plotW || y > coordCtx.plotH) return false;
+
+      const state = useTradingStore.getState();
+      const isTouch = e.pointerType === 'touch';
+
+      // Ignore capture events if a tool is already active (canvas handles them directly)
+      const toolIsActive =
+        state.replay.selectingCut || (state.activeTool !== 'cursor' && state.activeTool !== 'crosshair');
+      if (fromCapture && toolIsActive) return false;
+
+      // 1. Cut Tool (Bar Replay Start)
+      if (state.replay.selectingCut) {
+        const t = xToTime(coordCtx, x);
+        if (t !== null) {
+          state.startReplayAtTime(t, false);
+          setCursorStyle('default');
+        }
+        return true;
+      }
+
+      // 2. Completing a two-click drawing
+      if (interactionRef.current.mode === 'creating') {
+        const inter = interactionRef.current;
+        const useMagnet = state.magnetMode && !e.shiftKey && inter.tool !== 'rectangle';
+        const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
+        commitCreatedDrawing(inter.tool, inter.start, snap?.anchor ?? inter.current);
+        interactionRef.current = { mode: 'none' };
+        setCursorStyle('default');
+        scheduleRender();
+        return true;
+      }
+
+      // 3. Single-click horizontal tools
+      if (state.activeTool === 'hline') {
+        const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode && !e.shiftKey);
+        const price = snap?.anchor.price ?? yToPrice(coordCtx, y);
+        if (price !== null) {
+          const d: HorizontalLineDrawing = {
+            id: createId('drw'),
+            type: 'hline',
+            price,
+            color: '#2962ff',
+            lineWidth: 1,
+            lineStyle: 'solid',
+            locked: false,
+            hidden: false,
+            createdAt: Date.now(),
+            zIndex: state.drawings.length + 1,
+          };
+          state.addDrawing(d);
+          setCursorStyle('default');
+        }
+        return true;
+      }
+
+      if (state.activeTool === 'hray') {
+        const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode && !e.shiftKey);
+        if (snap) {
+          const d: HorizontalRayDrawing = {
+            id: createId('drw'),
+            type: 'hray',
+            anchor: snap.anchor,
+            color: '#f59e0b',
+            lineWidth: 1,
+            lineStyle: 'dashed',
+            locked: false,
+            hidden: false,
+            createdAt: Date.now(),
+            zIndex: state.drawings.length + 1,
+          };
+          state.addDrawing(d);
+          setCursorStyle('default');
+        }
+        return true;
+      }
+
+      // 4. Two-point drawing tools
+      if (
+        state.activeTool === 'rectangle' ||
+        state.activeTool === 'trendline' ||
+        state.activeTool === 'fib' ||
+        state.activeTool === 'longPosition' ||
+        state.activeTool === 'shortPosition'
+      ) {
+        const useMagnet = state.magnetMode && !e.shiftKey && state.activeTool !== 'rectangle';
+        const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
+        if (snap) {
+          interactionRef.current = {
+            mode: 'creating',
+            tool: state.activeTool,
+            start: snap.anchor,
+            current: snap.anchor,
+            startedAtPx: { x, y },
+            dragged: false,
+            pointerId: e.pointerId,
+          };
+          scheduleRender();
+        }
+        return true;
+      }
+
+      // 5. Cursor mode: check selected drawing resize handles first (generous touch radius!)
+      const handleRadius = isTouch ? 20 : 10;
+      if (state.selectedDrawingId && !state.hideAllDrawings) {
+        const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
+        if (sel && !sel.locked && !sel.hidden) {
+          const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y, handleRadius);
+          if (handle) {
+            interactionRef.current = {
+              mode: 'dragging-handle',
+              drawingId: sel.id,
+              handleId: handle.id,
+              snapshot: JSON.parse(JSON.stringify(state.drawings)),
+              original: JSON.parse(JSON.stringify(normalizeDrawing(sel))),
+              pointerId: e.pointerId,
+            };
+            return true;
+          }
+        }
+      }
+
+      // 6. Hit-test drawing bodies (reverse z-order)
+      if (!state.hideAllDrawings) {
+        for (let i = state.drawings.length - 1; i >= 0; i--) {
+          const d = state.drawings[i];
+          if (hitTestDrawing(coordCtx, d, x, y, isTouch)) {
+            state.selectDrawing(d.id);
+            if (!d.locked) {
+              const startLog = xToLogical(coordCtx, x);
+              if (startLog !== null) {
+                interactionRef.current = {
+                  mode: 'moving-drawing',
+                  drawingId: d.id,
+                  startPx: { x, y },
+                  startLogical: startLog,
+                  snapshot: JSON.parse(JSON.stringify(state.drawings)),
+                  original: JSON.parse(JSON.stringify(normalizeDrawing(d))),
+                  pointerId: e.pointerId,
+                };
+              }
+            }
+            scheduleRender();
+            return true;
+          }
+        }
+      }
+
+      // Clicked empty chart area -> deselect cleanly and let lightweight-charts handle pan/zoom!
+      if (state.selectedDrawingId) {
+        state.selectDrawing(null);
+      }
+      setCursorStyle('default');
+      scheduleRender();
+      return false;
+    },
+    [getCoordCtx, getLocalCoordsFromClient, commitCreatedDrawing, scheduleRender]
+  );
+
+  // Capture-phase listener on `#pa-chart-stage` — makes tapping/dragging drawings on PHONES work 100%!
+  useEffect(() => {
+    const stage = document.getElementById('pa-chart-stage');
+    if (!stage) return;
+
+    const onCaptureDown = (e: PointerEvent) => {
+      // Skip if user clicked inside UI buttons/properties bar/inputs overlaid on the chart
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('button, input, select, textarea, [data-ui-overlay]')) return;
+      if (target === canvasRef.current) return; // direct canvas handler handles it
+
+      const claimed = tryStartInteraction(e, true);
+      if (claimed) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+
+    stage.addEventListener('pointerdown', onCaptureDown, { capture: true });
+    return () => stage.removeEventListener('pointerdown', onCaptureDown, { capture: true });
+  }, [tryStartInteraction]);
+
+  // Global window pointermove / pointerup / pointercancel
   useEffect(() => {
     const onWindowMove = (e: PointerEvent) => {
       const inter = interactionRef.current;
@@ -764,8 +952,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       const { x, y } = getLocalCoordsFromClient(e.clientX, e.clientY);
       const state = useTradingStore.getState();
       const insidePlot = x >= 0 && y >= 0 && x <= coordCtx.plotW && y <= coordCtx.plotH;
+      const isTouch = e.pointerType === 'touch';
 
-      // Magnet applies to lines/fib/hray (unless Shift is held). Rectangles stay crisp & freehand!
+      // Smart Magnet: lines/fib/hray only (never rectangles, never whole-drawing moves, Shift bypasses)
       const useMagnet =
         state.magnetMode &&
         !e.shiftKey &&
@@ -773,31 +962,35 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
         !(inter.mode === 'creating' && inter.tool === 'rectangle') &&
         !(inter.mode === 'dragging-handle' && inter.original.type === 'rectangle');
 
-      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
-      if (snap?.snapped && insidePlot) {
-        const sx = timeToX(coordCtx, snap.anchor.time);
-        const sy = priceToY(coordCtx, snap.anchor.price);
-        hoverRef.current = {
-          x,
-          y,
-          snapped: sx !== null && sy !== null ? { x: sx, y: sy, label: snap.label ?? '' } : undefined,
-        };
-      } else {
-        hoverRef.current = { x, y };
-      }
-
-      // Active creation preview (drag or click-click)
+      // 1. Active creation preview
       if (inter.mode === 'creating') {
-        if (Math.hypot(x - inter.startedAtPx.x, y - inter.startedAtPx.y) > 5) {
+        if (e.pointerId !== inter.pointerId) return;
+        if (Math.hypot(x - inter.startedAtPx.x, y - inter.startedAtPx.y) > (isTouch ? 8 : 5)) {
           inter.dragged = true;
         }
-        if (snap) inter.current = snap.anchor;
+        const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
+        if (snap) {
+          inter.current = snap.anchor;
+          hoverRef.current = snap.snapped
+            ? {
+                x,
+                y,
+                snapped: {
+                  x: timeToX(coordCtx, snap.anchor.time) ?? x,
+                  y: priceToY(coordCtx, snap.anchor.price) ?? y,
+                  label: snap.label ?? '',
+                },
+              }
+            : { x, y };
+        }
         scheduleRender();
         return;
       }
 
-      // Active handle resize
+      // 2. Active handle resize (strictly in logical bar + price coordinates)
       if (inter.mode === 'dragging-handle') {
+        if (e.pointerId !== inter.pointerId) return;
+        const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
         if (!snap) return;
         const targetAnchor = snap.anchor;
         const orig = inter.original;
@@ -838,15 +1031,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           case 'longPosition':
           case 'shortPosition': {
             if (inter.handleId === 'entry') {
-              const dp = targetAnchor.price - orig.entry.price;
-              const dt = targetAnchor.time - orig.entry.time;
-              next = {
-                ...orig,
-                entry: targetAnchor,
-                endTime: orig.endTime + dt,
-                stopLoss: orig.stopLoss + dp,
-                takeProfit: orig.takeProfit + dp,
-              };
+              const curLog = xToLogical(coordCtx, x);
+              const entryLog = timeToLogical(coordCtx, orig.entry.time);
+              const entryY = priceToY(coordCtx, orig.entry.price);
+              if (curLog !== null && entryLog !== null && entryY !== null) {
+                next = translateDrawing(coordCtx, orig, curLog - entryLog, y - entryY);
+              }
             } else if (inter.handleId === 'width') {
               next = {
                 ...orig,
@@ -868,96 +1058,83 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
         return;
       }
 
-      // Active whole-drawing move
+      // 3. Active whole-drawing move — EXACT LOGICAL BAR DELTA + PIXEL Y DELTA!
+      //    Never jumps across overnight/weekend gaps!
       if (inter.mode === 'moving-drawing') {
-        const curTime = xToTime(coordCtx, x);
-        const curPrice = yToPrice(coordCtx, y);
-        if (curTime === null || curPrice === null) return;
-        const dt = curTime - inter.startAnchor.time;
-        const dp = curPrice - inter.startAnchor.price;
-        const orig = inter.original;
-        let next: DrawingObject = orig;
-
-        switch (orig.type) {
-          case 'hline':
-            next = { ...orig, price: orig.price + dp };
-            break;
-          case 'hray':
-            next = {
-              ...orig,
-              anchor: { time: orig.anchor.time + dt, price: orig.anchor.price + dp },
-            };
-            break;
-          case 'trendline':
-          case 'fib':
-          case 'rectangle':
-            next = {
-              ...orig,
-              start: { time: orig.start.time + dt, price: orig.start.price + dp },
-              end: { time: orig.end.time + dt, price: orig.end.price + dp },
-            };
-            break;
-          case 'longPosition':
-          case 'shortPosition':
-            next = {
-              ...orig,
-              entry: { time: orig.entry.time + dt, price: orig.entry.price + dp },
-              endTime: orig.endTime + dt,
-              stopLoss: orig.stopLoss + dp,
-              takeProfit: orig.takeProfit + dp,
-            };
-            break;
-        }
+        if (e.pointerId !== inter.pointerId) return;
+        const curLog = xToLogical(coordCtx, x);
+        if (curLog === null) return;
+        const deltaBars = Math.round(curLog - inter.startLogical);
+        const deltaY = y - inter.startPx.y;
+        const next = translateDrawing(coordCtx, inter.original, deltaBars, deltaY);
         state.replaceDrawingSilent(inter.drawingId, next);
         scheduleRender();
         return;
       }
 
-      // Refresh canvas when panning chart with mouse button down (catches Y-axis price scaling!)
+      // Refresh canvas while panning/scaling the underlying chart
       if (e.buttons === 1) {
         scheduleRender();
         return;
       }
 
-      // Idle hover cursor detection inside plot pane
+      // Desktop hover feedback & magnet preview
+      if (isTouch) return;
+
+      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
+      if (snap?.snapped && insidePlot) {
+        hoverRef.current = {
+          x,
+          y,
+          snapped: {
+            x: timeToX(coordCtx, snap.anchor.time) ?? x,
+            y: priceToY(coordCtx, snap.anchor.price) ?? y,
+            label: snap.label ?? '',
+          },
+        };
+      } else {
+        hoverRef.current = { x, y };
+      }
+
       if (!insidePlot) {
         setCursorStyle('default');
         return;
       }
-
       if (state.replay.selectingCut) {
         setCursorStyle('col-resize');
         scheduleRender();
         return;
       }
-
       if (state.activeTool !== 'cursor' && state.activeTool !== 'crosshair') {
         setCursorStyle('crosshair');
         scheduleRender();
         return;
       }
-
       if (!state.hideAllDrawings) {
         if (state.selectedDrawingId) {
           const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
           if (sel && !sel.locked && !sel.hidden) {
-            const isTouch = e.pointerType === 'touch';
-        const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y, isTouch ? 18 : 9);
+            const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y, 10);
             if (handle) {
               setCursorStyle(handle.cursor);
               return;
             }
           }
         }
-        const hit = [...state.drawings].reverse().find((d) => hitTestDrawing(coordCtx, d, x, y));
+        const hit = [...state.drawings]
+          .reverse()
+          .find((d) => hitTestDrawing(coordCtx, d, x, y, false));
         setCursorStyle(hit ? (hit.locked ? 'not-allowed' : 'move') : 'default');
       } else {
         setCursorStyle('default');
       }
     };
 
-    const onWindowUp = () => {
+    const finishInteraction = (e: PointerEvent) => {
       const inter = interactionRef.current;
+      if (inter.mode === 'none') return;
+      if (e.pointerId !== inter.pointerId) return;
+
       if (inter.mode === 'creating') {
         if (inter.dragged) {
           commitCreatedDrawing(inter.tool, inter.start, inter.current);
@@ -967,172 +1144,28 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
         }
         return;
       }
+
       if (inter.mode === 'dragging-handle' || inter.mode === 'moving-drawing') {
-        useTradingStore.getState().commitDrawingSnapshot(inter.snapshot);
+        const state = useTradingStore.getState();
+        const current = state.drawings.find((d) => d.id === inter.drawingId);
+        if (current) {
+          state.replaceDrawingSilent(inter.drawingId, normalizeDrawing(current));
+        }
+        state.commitDrawingSnapshot(inter.snapshot);
         interactionRef.current = { mode: 'none' };
         scheduleRender();
       }
     };
 
     window.addEventListener('pointermove', onWindowMove);
-    window.addEventListener('pointerup', onWindowUp);
+    window.addEventListener('pointerup', finishInteraction);
+    window.addEventListener('pointercancel', finishInteraction);
     return () => {
       window.removeEventListener('pointermove', onWindowMove);
-      window.removeEventListener('pointerup', onWindowUp);
+      window.removeEventListener('pointerup', finishInteraction);
+      window.removeEventListener('pointercancel', finishInteraction);
     };
   }, [getCoordCtx, getLocalCoordsFromClient, commitCreatedDrawing, scheduleRender]);
-
-  const handlePointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    const coordCtx = getCoordCtx();
-    if (!coordCtx) return;
-
-    const { x, y } = getLocalCoordsFromClient(e.clientX, e.clientY);
-    if (x < 0 || y < 0 || x > coordCtx.plotW || y > coordCtx.plotH) return;
-
-    const state = useTradingStore.getState();
-
-    // 1. Cut Tool (Bar Replay Start)
-    if (state.replay.selectingCut) {
-      const t = xToTime(coordCtx, x);
-      if (t !== null) {
-        state.startReplayAtTime(t, false);
-        setCursorStyle('default');
-      }
-      return;
-    }
-
-    // 2. Completing a two-click drawing
-    if (interactionRef.current.mode === 'creating') {
-      const inter = interactionRef.current;
-      const useMagnet = state.magnetMode && !e.shiftKey && inter.tool !== 'rectangle';
-      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
-      commitCreatedDrawing(inter.tool, inter.start, snap?.anchor ?? inter.current);
-      interactionRef.current = { mode: 'none' };
-      setCursorStyle('default');
-      scheduleRender();
-      return;
-    }
-
-    // 3. Single-click horizontal tools
-    if (state.activeTool === 'hline') {
-      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode && !e.shiftKey);
-      const price = snap?.anchor.price ?? yToPrice(coordCtx, y);
-      if (price !== null) {
-        const d: HorizontalLineDrawing = {
-          id: createId('drw'),
-          type: 'hline',
-          price,
-          color: '#2962ff',
-          lineWidth: 1,
-          lineStyle: 'solid',
-          locked: false,
-          hidden: false,
-          createdAt: Date.now(),
-          zIndex: state.drawings.length + 1,
-        };
-        state.addDrawing(d);
-        setCursorStyle('default');
-      }
-      return;
-    }
-
-    if (state.activeTool === 'hray') {
-      const snap = snapAnchorToOhlc(coordCtx, x, y, state.magnetMode && !e.shiftKey);
-      if (snap) {
-        const d: HorizontalRayDrawing = {
-          id: createId('drw'),
-          type: 'hray',
-          anchor: snap.anchor,
-          color: '#f59e0b',
-          lineWidth: 1,
-          lineStyle: 'dashed',
-          locked: false,
-          hidden: false,
-          createdAt: Date.now(),
-          zIndex: state.drawings.length + 1,
-        };
-        state.addDrawing(d);
-        setCursorStyle('default');
-      }
-      return;
-    }
-
-    // 4. Two-point drawing tools
-    if (
-      state.activeTool === 'rectangle' ||
-      state.activeTool === 'trendline' ||
-      state.activeTool === 'fib' ||
-      state.activeTool === 'longPosition' ||
-      state.activeTool === 'shortPosition'
-    ) {
-      const useMagnet = state.magnetMode && !e.shiftKey && state.activeTool !== 'rectangle';
-      const snap = snapAnchorToOhlc(coordCtx, x, y, useMagnet);
-      if (snap) {
-        interactionRef.current = {
-          mode: 'creating',
-          tool: state.activeTool,
-          start: snap.anchor,
-          current: snap.anchor,
-          startedAtPx: { x, y },
-          dragged: false,
-        };
-        scheduleRender();
-      }
-      return;
-    }
-
-    // 5. Cursor mode: check selected drawing resize handles first
-    if (state.selectedDrawingId && !state.hideAllDrawings) {
-      const sel = state.drawings.find((d) => d.id === state.selectedDrawingId);
-      if (sel && !sel.locked && !sel.hidden) {
-        const isTouch = e.pointerType === 'touch';
-        const handle = hitTestHandle(getDrawingHandles(coordCtx, sel), x, y, isTouch ? 18 : 9);
-        if (handle) {
-          interactionRef.current = {
-            mode: 'dragging-handle',
-            drawingId: sel.id,
-            handleId: handle.id,
-            snapshot: JSON.parse(JSON.stringify(state.drawings)),
-            original: JSON.parse(JSON.stringify(sel)),
-          };
-          return;
-        }
-      }
-    }
-
-    // 6. Hit-test drawing bodies (reverse z-order)
-    if (!state.hideAllDrawings) {
-      for (let i = state.drawings.length - 1; i >= 0; i--) {
-        const d = state.drawings[i];
-        if (hitTestDrawing(coordCtx, d, x, y)) {
-          state.selectDrawing(d.id);
-          if (!d.locked) {
-            const t = xToTime(coordCtx, x);
-            const p = yToPrice(coordCtx, y);
-            if (t !== null && p !== null) {
-              interactionRef.current = {
-                mode: 'moving-drawing',
-                drawingId: d.id,
-                startAnchor: { time: t, price: p },
-                snapshot: JSON.parse(JSON.stringify(state.drawings)),
-                original: JSON.parse(JSON.stringify(d)),
-              };
-            }
-          }
-          scheduleRender();
-          return;
-        }
-      }
-    }
-
-    // Clicked empty chart area -> deselect & reset cursor cleanly
-    if (state.selectedDrawingId) {
-      state.selectDrawing(null);
-    }
-    setCursorStyle('default');
-    scheduleRender();
-  };
 
   // Double-click any Rectangle zone to edit its inline label
   const handleDoubleClick = (e: React.MouseEvent) => {
@@ -1142,17 +1175,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
     const state = useTradingStore.getState();
     const hit = [...state.drawings]
       .reverse()
-      .find((d) => d.type === 'rectangle' && hitTestDrawing(coordCtx, d, x, y));
+      .find((d) => d.type === 'rectangle' && hitTestDrawing(coordCtx, d, x, y, false));
     if (hit) {
       setInlineEdit({ id: hit.id, x, y, value: hit.label ?? '' });
     }
   };
 
-  const interceptPointer =
-    selectingCut ||
-    (activeTool !== 'cursor' && activeTool !== 'crosshair') ||
-    cursorStyle !== 'default' ||
-    interactionRef.current.mode !== 'none';
+  const toolActive =
+    selectingCut || (activeTool !== 'cursor' && activeTool !== 'crosshair');
+  const interceptPointer = toolActive || cursorStyle !== 'default';
 
   return (
     <div className="absolute inset-0 pointer-events-none z-10">
@@ -1163,15 +1194,46 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           height: '100%',
           cursor: cursorStyle,
           pointerEvents: interceptPointer ? 'auto' : 'none',
-          touchAction: interceptPointer ? 'none' : 'auto',
+          touchAction: toolActive ? 'none' : 'auto',
         }}
-        onPointerDown={handlePointerDown}
+        onPointerDown={(e) => {
+          const claimed = tryStartInteraction(e.nativeEvent, false);
+          if (claimed) {
+            e.stopPropagation();
+            if (e.pointerType === 'touch') e.preventDefault();
+          }
+        }}
         onDoubleClick={handleDoubleClick}
       />
+
+      {toolActive && (
+        <div
+          data-ui-overlay="true"
+          className="md:hidden absolute top-2 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-2 px-3 py-1 rounded-full bg-[#2962ff] text-white text-[11px] font-medium shadow-lg whitespace-nowrap"
+        >
+          <span>
+            {selectingCut
+              ? 'Tap any candle to cut replay'
+              : `${activeTool === 'rectangle' ? 'Zone' : activeTool === 'longPosition' ? 'Long R:R' : activeTool === 'shortPosition' ? 'Short R:R' : activeTool} active — drag on chart`}
+          </span>
+          <button
+            onClick={() => {
+              interactionRef.current = { mode: 'none' };
+              useTradingStore.getState().setActiveTool('cursor');
+              setCursorStyle('default');
+              scheduleRender();
+            }}
+            className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-semibold"
+          >
+            Done
+          </button>
+        </div>
+      )}
 
       {inlineEdit && (
         <input
           autoFocus
+          data-ui-overlay="true"
           value={inlineEdit.value}
           onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
           onKeyDown={(e) => {
@@ -1188,7 +1250,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           }}
           placeholder="Zone label (e.g. 1H OB, Demand)"
           style={{
-            left: Math.min(inlineEdit.x, Math.max(12, width - 260)),
+            left: Math.min(inlineEdit.x, Math.max(12, width - 220)),
             top: Math.max(8, inlineEdit.y - 12),
           }}
           className="absolute z-40 pointer-events-auto w-48 px-2 py-1 text-[11px] bg-[#1e222d] border border-[#2962ff] rounded shadow-xl text-[#d1d4dc] outline-none"
