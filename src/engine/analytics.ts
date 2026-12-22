@@ -8,8 +8,30 @@ export function computeAnalyticsMetrics(
   startingBalance: number,
   equityCurve: EquityPoint[]
 ): AnalyticsMetrics {
-  // Process trades chronologically (stored newest-first in UI list)
-  const chronological = [...closedTrades].sort((a, b) => a.exitTime - b.exitTime);
+  // Process trades chronologically and group partial closes by positionId so
+  // one position closed in multiple tranches counts as a single trade.
+  const byPosition = new Map<string, ClosedTrade>();
+  for (const t of [...closedTrades].sort((a, b) => a.exitTime - b.exitTime)) {
+    const key = t.positionId || t.id;
+    const prev = byPosition.get(key);
+    if (!prev) {
+      byPosition.set(key, t);
+    } else {
+      const totalQty = prev.quantity + t.quantity;
+      byPosition.set(key, {
+        ...t,
+        grossPnL: prev.grossPnL + t.grossPnL,
+        commission: prev.commission + t.commission,
+        netPnL: prev.netPnL + t.netPnL,
+        quantity: totalQty,
+        rMultiple:
+          prev.rMultiple === null || t.rMultiple === null || totalQty <= 0
+            ? null
+            : (prev.rMultiple * prev.quantity + t.rMultiple * t.quantity) / totalQty,
+      });
+    }
+  }
+  const chronological = Array.from(byPosition.values()).sort((a, b) => a.exitTime - b.exitTime);
 
   const totalTrades = chronological.length;
   let winningTrades = 0;

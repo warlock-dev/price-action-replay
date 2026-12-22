@@ -241,6 +241,8 @@ export interface Position {
   initialStopLoss: number | null;
   unrealizedPnL: number;
   realizedPnL: number;      // Accumulated from partial closes
+  /** Entry commission actually charged when opened (for exact pro-rated ClosedTrade.netPnL) */
+  entryCommission?: number;
   note?: string;
 }
 
@@ -425,6 +427,17 @@ export interface ActiveDrillState {
   barsPlayed: number;
 }
 
+export interface DrillTradeOverlay {
+  side: OrderSide;
+  entryTime: number;
+  entryPrice: number;
+  exitTime: number;
+  exitPrice: number;
+  quantity: number;
+  netPnL: number;
+  exitReason?: string;
+}
+
 export interface DrillRecord {
   id: string;
   number: number;
@@ -448,6 +461,8 @@ export interface DrillRecord {
   blindUsed: boolean;
   /** Saved chart drawings for tape review */
   drawings: DrawingObject[];
+  /** Saved entry-to-exit path for exact chart review */
+  tradeOverlay?: DrillTradeOverlay | null;
   completedAt: number;
 }
 

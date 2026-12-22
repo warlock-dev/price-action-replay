@@ -94,14 +94,16 @@ describe('Phase 1.2: per-dataset workspace isolation & legacy migration', () => 
     const niftyId = s0.datasetMeta.id;
     const t0 = s0.baseCandles[0].time;
 
+    const lastClose = s0.baseCandles[s0.baseCandles.length - 1].close;
+
     // Create drawing, open & close a trade, and place a pending limit order on NIFTY50
     s0.addDrawing(makeSampleDrawing('nifty-zone-1', t0, 23200));
     s0.placeOrder({
       side: 'buy',
       type: 'market',
       quantity: 75,
-      stopLoss: 23000,
-      takeProfit: 23600,
+      stopLoss: lastClose - 200,
+      takeProfit: lastClose + 400,
       note: 'nifty trade',
     });
     const posId = useTradingStore.getState().positions[0].id;
@@ -110,16 +112,16 @@ describe('Phase 1.2: per-dataset workspace isolation & legacy migration', () => 
       side: 'buy',
       type: 'limit',
       quantity: 75,
-      limitPrice: 22900,
-      stopLoss: 22800,
-      takeProfit: 23200,
+      limitPrice: lastClose - 150,
+      stopLoss: lastClose - 250,
+      takeProfit: lastClose + 150,
     });
     useTradingStore.getState().placeOrder({
       side: 'sell',
       type: 'market',
       quantity: 75,
-      stopLoss: 25000,
-      takeProfit: 21000,
+      stopLoss: lastClose + 500,
+      takeProfit: lastClose - 500,
     });
 
     const niftyBeforeSwitch = useTradingStore.getState();

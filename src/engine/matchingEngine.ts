@@ -76,6 +76,65 @@ export function markToMarket(
   };
 }
 
+export function exitPriceWithSlippage(side: OrderSide, price: number, slippagePoints: number): number {
+  const slip = Math.max(0, slippagePoints);
+  return side === 'buy' ? price - slip : price + slip;
+}
+
+export function validateLevelsForSide(
+  side: OrderSide,
+  refPrice: number,
+  stopLoss: number | null,
+  takeProfit: number | null
+): { ok: true } | { ok: false; error: string } {
+  if (!Number.isFinite(refPrice) || refPrice <= 0) {
+    return { ok: false, error: 'Reference price must be a positive finite number' };
+  }
+  const dir = side === 'buy' ? 1 : -1;
+  if (stopLoss !== null) {
+    if (!Number.isFinite(stopLoss) || stopLoss <= 0) {
+      return { ok: false, error: 'Stop Loss must be a positive price' };
+    }
+    if ((refPrice - stopLoss) * dir <= 0) {
+      return {
+        ok: false,
+        error: side === 'buy' ? 'BUY Stop Loss must be below entry price' : 'SELL Stop Loss must be above entry price',
+      };
+    }
+  }
+  if (takeProfit !== null) {
+    if (!Number.isFinite(takeProfit) || takeProfit <= 0) {
+      return { ok: false, error: 'Take Profit must be a positive price' };
+    }
+    if ((takeProfit - refPrice) * dir <= 0) {
+      return {
+        ok: false,
+        error: side === 'buy' ? 'BUY Take Profit must be above entry price' : 'SELL Take Profit must be below entry price',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export function updateLastEquityPoint(
+  equityCurve: EquityPoint[],
+  time: number,
+  account: AccountState
+): EquityPoint[] {
+  let peak = account.startingBalance;
+  for (const pt of equityCurve) {
+    if (pt.equity > peak) peak = pt.equity;
+  }
+  peak = Math.max(peak, account.equity);
+  const drawdownPct = peak > 0 ? ((peak - account.equity) / peak) * 100 : 0;
+  if (equityCurve.length > 0 && equityCurve[equityCurve.length - 1].time === time) {
+    const copy = equityCurve.slice();
+    copy[copy.length - 1] = { time, balance: account.balance, equity: account.equity, drawdownPct };
+    return copy;
+  }
+  return [...equityCurve, { time, balance: account.balance, equity: account.equity, drawdownPct }];
+}
+
 function appendEquityPoint(
   equityCurve: EquityPoint[],
   time: number,
@@ -143,12 +202,16 @@ export function closePositionInternal(
 } {
   const qty = Math.min(position.quantity, Math.max(0, quantityToClose));
   const grossPnL = computeUnrealizedPnL(position.side, position.entryPrice, exitPrice, qty);
-  const commission = account.commissionPerOrder;
+  const exitFee = account.commissionPerOrder;
+  const entryFeeTotal = position.entryCommission ?? account.commissionPerOrder;
+  const entryFeeShare = position.initialQuantity > 0 ? (entryFeeTotal * qty) / position.initialQuantity : entryFeeTotal;
+  const commission = exitFee + entryFeeShare;
   const netPnL = grossPnL - commission;
   const rMultiple = computeRMultiple(position.side, position.entryPrice, position.initialStopLoss, netPnL, qty);
 
-  const nextBalance = account.balance + netPnL;
-  const nextRealized = account.realizedPnL + netPnL;
+  // Entry commission already left account.balance when the position opened; only deduct exitFee now
+  const nextBalance = account.balance + grossPnL - exitFee;
+  const nextRealized = account.realizedPnL + grossPnL - exitFee;
 
   const trade: ClosedTrade = {
     id: createId('trd'),
@@ -221,6 +284,7 @@ export function processBarExecution(
 
   // Step 1: Check pending orders for trigger inside [bar.low, bar.high]
   const newlyOpenedIds = new Set<string>();
+  const limitFillIds = new Set<string>();
   orders = orders.map((order) => {
     if (order.status !== 'pending') return order;
 
@@ -264,10 +328,12 @@ export function processBarExecution(
       initialStopLoss: order.stopLoss,
       unrealizedPnL: computeUnrealizedPnL(order.side, fillPrice, bar.close, order.quantity),
       realizedPnL: -commission,
+      entryCommission: commission,
       note: order.note,
     };
     positions.push(newPos);
     newlyOpenedIds.add(posId);
+    if (order.type === 'limit') limitFillIds.add(posId);
 
     events.push({
       type: 'fill',
@@ -314,6 +380,13 @@ export function processBarExecution(
         tpHit = true;
         tpFill = isSameBarFill ? pos.takeProfit : Math.min(bar.open, pos.takeProfit);
       }
+    }
+
+    // On a limit fill candle in conservative mode, the high/low may have printed before the fill;
+    // only credit TP if the bar's close proves price reached/exceeded TP after filling.
+    if (tpHit && limitFillIds.has(pos.id) && account.fillAssumption === 'conservative' && pos.takeProfit !== null) {
+      const tp = pos.takeProfit;
+      tpHit = isBuy ? bar.close >= tp : bar.close <= tp;
     }
 
     // Resolve SL/TP hit (with ambiguity rule when both hit in the same bar)
@@ -397,6 +470,7 @@ export function openMarketPosition(
     initialStopLoss: stopLoss,
     unrealizedPnL: computeUnrealizedPnL(side, fillPrice, currentPrice, quantity),
     realizedPnL: -commission,
+    entryCommission: commission,
     note,
   };
 

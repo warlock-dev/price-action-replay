@@ -12,6 +12,7 @@ import {
   DrillMode,
   DrillRecord,
   DrillSetupTag,
+  DrillTradeOverlay,
   EquityPoint,
   FillAssumption,
   Order,
@@ -56,9 +57,12 @@ import {
 } from '../data/nseArchive';
 import {
   closePositionInternal,
+  exitPriceWithSlippage,
   markToMarket,
   openMarketPosition,
   processBarExecution,
+  updateLastEquityPoint,
+  validateLevelsForSide,
 } from '../engine/matchingEngine';
 import { IdbSaveResult, loadCandlesFromIdb, saveCandlesToIdb } from './persistence';
 import { createId } from '../utils/id';
@@ -174,6 +178,183 @@ let drawingPast: DrawingObject[][] = [];
 let drawingFuture: DrawingObject[][] = [];
 let replayUndoStack: ReplaySnapshot[] = [];
 
+// Per-dataset timestamped ledger checkpoints captured ONLY on trade events (tiny memory, exact unlimited rewind!)
+interface LedgerCheckpoint {
+  time: number;
+  account: AccountState;
+  positions: Position[];
+  orders: Order[];
+  closedTrades: ClosedTrade[];
+  equityCurve: EquityPoint[];
+}
+const ledgerCheckpointsByDataset = new Map<string, LedgerCheckpoint[]>();
+
+function cloneLedger(state: {
+  account: AccountState;
+  positions: Position[];
+  orders: Order[];
+  closedTrades: ClosedTrade[];
+  equityCurve: EquityPoint[];
+}) {
+  return {
+    account: { ...state.account },
+    positions: state.positions.map((p) => ({ ...p })),
+    orders: state.orders.map((o) => ({ ...o })),
+    closedTrades: state.closedTrades.map((t) => ({ ...t })),
+    equityCurve: state.equityCurve.map((e) => ({ ...e })),
+  };
+}
+
+function recordLedgerCheckpoint(
+  datasetId: string,
+  time: number,
+  ledger: {
+    account: AccountState;
+    positions: Position[];
+    orders: Order[];
+    closedTrades: ClosedTrade[];
+    equityCurve: EquityPoint[];
+  },
+  pruneFutureAfter = false
+) {
+  let list = ledgerCheckpointsByDataset.get(datasetId) ?? [];
+  if (pruneFutureAfter) {
+    list = list.filter((cp) => cp.time < time);
+  } else {
+    // Replace existing checkpoint at the exact same timestamp
+    list = list.filter((cp) => cp.time !== time);
+  }
+  list.push({ time, ...cloneLedger(ledger) });
+  if (list.length > 500) list = list.slice(-500);
+  list.sort((a, b) => a.time - b.time);
+  ledgerCheckpointsByDataset.set(datasetId, list);
+}
+
+function clearDatasetCheckpoints(datasetId: string) {
+  ledgerCheckpointsByDataset.delete(datasetId);
+}
+
+/**
+ * Strictly rewinds the paper-trading ledger to `cutoffTime` so NO position, order,
+ * closed trade, or equity point from the future can EVER survive a rewind/scrub.
+ */
+function rewindLedgerToTime(
+  datasetId: string,
+  state: {
+    account: AccountState;
+    positions: Position[];
+    orders: Order[];
+    closedTrades: ClosedTrade[];
+    equityCurve: EquityPoint[];
+  },
+  cutoffTime: number,
+  barClose: number,
+  firstBarTime: number
+) {
+  const cps = ledgerCheckpointsByDataset.get(datasetId) ?? [];
+  let chosen: LedgerCheckpoint | null = null;
+  for (let i = cps.length - 1; i >= 0; i--) {
+    if (cps[i].time <= cutoffTime) {
+      chosen = cps[i];
+      break;
+    }
+  }
+
+  let base: ReturnType<typeof cloneLedger>;
+  if (chosen) {
+    base = cloneLedger(chosen);
+  } else if (
+    cps.length > 0 &&
+    cutoffTime < cps[0].time
+  ) {
+    // Strictly before the very first trade event recorded in this session
+    const bal = state.account.startingBalance;
+    base = {
+      account: {
+        ...state.account,
+        balance: bal,
+        equity: bal,
+        unrealizedPnL: 0,
+        realizedPnL: 0,
+      },
+      positions: [],
+      orders: [],
+      closedTrades: [],
+      equityCurve: [{ time: Math.min(firstBarTime, cutoffTime), balance: bal, equity: bal, drawdownPct: 0 }],
+    };
+  } else {
+    // Safety net (e.g., after page reload when checkpoints are empty):
+    // strip any state strictly after `cutoffTime` and restore clean balance if everything was in the future.
+    const positions = state.positions.filter((p) => p.entryTime <= cutoffTime);
+    const orders = state.orders
+      .filter((o) => o.createdAtTime <= cutoffTime)
+      .map((o) =>
+        o.filledAtTime !== undefined && o.filledAtTime > cutoffTime
+          ? { ...o, status: 'pending' as const, filledAtTime: undefined, filledPrice: undefined }
+          : o
+      );
+    const closedTrades = state.closedTrades.filter(
+      (t) => t.entryTime <= cutoffTime && t.exitTime <= cutoffTime
+    );
+    const equityCurve = state.equityCurve.filter((pt) => pt.time <= cutoffTime);
+    const nothingSurvived = positions.length === 0 && closedTrades.length === 0;
+    const bal = nothingSurvived ? state.account.startingBalance : state.account.balance;
+    base = {
+      account: {
+        ...state.account,
+        balance: bal,
+        equity: bal,
+        unrealizedPnL: 0,
+        realizedPnL: nothingSurvived ? 0 : state.account.realizedPnL,
+      },
+      positions,
+      orders,
+      closedTrades,
+      equityCurve:
+        equityCurve.length > 0
+          ? equityCurve
+          : [{ time: Math.min(firstBarTime, cutoffTime), balance: bal, equity: bal, drawdownPct: 0 }],
+    };
+  }
+
+  // Final hard invariant guard: NEVER allow any item dated strictly after cutoffTime
+  const safePositions = base.positions.filter((p) => p.entryTime <= cutoffTime);
+  const safeOrders = base.orders
+    .filter((o) => o.createdAtTime <= cutoffTime)
+    .map((o) =>
+      o.filledAtTime !== undefined && o.filledAtTime > cutoffTime
+        ? { ...o, status: 'pending' as const, filledAtTime: undefined, filledPrice: undefined }
+        : o
+    );
+  const safeClosed = base.closedTrades.filter(
+    (t) => t.entryTime <= cutoffTime && t.exitTime <= cutoffTime
+  );
+  const safeCurve = base.equityCurve.filter((pt) => pt.time <= cutoffTime);
+  const marked = markToMarket(base.account, safePositions, barClose);
+
+  return {
+    account: marked.account,
+    positions: marked.positions,
+    orders: safeOrders,
+    closedTrades: safeClosed,
+    equityCurve:
+      safeCurve.length > 0
+        ? safeCurve
+        : [{ time: Math.min(firstBarTime, cutoffTime), balance: marked.account.balance, equity: marked.account.equity, drawdownPct: 0 }],
+  };
+}
+
+function drawingsEqualFast(a: DrawingObject[], b: DrawingObject[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      if (JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
+    }
+  }
+  return true;
+}
+
 function cloneDrawings(drawings: DrawingObject[]): DrawingObject[] {
   return JSON.parse(JSON.stringify(drawings)) as DrawingObject[];
 }
@@ -232,6 +413,10 @@ export interface TradingStore {
   drillHistory: DrillRecord[];
   activeDrill: ActiveDrillState | null;
   drillReturnState: DrillReturnState | null;
+  /** Read-only entry→exit trade overlay displayed when reviewing a completed drill */
+  reviewTradeOverlay: DrillTradeOverlay | null;
+  /** Optional trade ID cutoff timestamp for chart trade markers (auto-cleared on Next Random Drill) */
+  chartTradesSinceTime: number | null;
 
   // --- UI Chrome ---
   bottomDrawerOpen: boolean;
@@ -393,6 +578,8 @@ export const useTradingStore = create<TradingStore>()(
       drillHistory: [],
       activeDrill: null,
       drillReturnState: null,
+      reviewTradeOverlay: null,
+      chartTradesSinceTime: null,
 
       bottomDrawerOpen: true,
       bottomTab: 'positions',
@@ -962,6 +1149,7 @@ export const useTradingStore = create<TradingStore>()(
       },
 
       commitDrawingSnapshot: (snapshot) => {
+        if (drawingsEqualFast(snapshot, get().drawings)) return;
         drawingPast = [...drawingPast.slice(-(MAX_DRAWING_HISTORY - 1)), cloneDrawings(snapshot)];
         drawingFuture = [];
         set({ canUndoDrawing: drawingPast.length > 0, canRedoDrawing: false });
@@ -1045,17 +1233,93 @@ export const useTradingStore = create<TradingStore>()(
 
       startReplayAtIndex: (rawIdx, autoPlay = false) => {
         const state = get();
+        if (state.baseCandles.length === 0) return;
         const maxIdx = Math.max(0, state.baseCandles.length - 1);
         const idx = Math.max(0, Math.min(maxIdx, rawIdx));
         const cutoff = state.baseCandles[idx].time;
         const display = resampleCandles(state.baseCandles, state.datasetMeta.baseTimeframe, state.timeframe, cutoff);
+        const isBackward =
+          state.replay.cursorTime !== null ? cutoff < state.replay.cursorTime : idx < state.replay.cursorIndex;
         replayUndoStack = [];
-        const marked = markToMarket(state.account, state.positions, state.baseCandles[idx].close);
+
+        let nextLedger: {
+          account: AccountState;
+          positions: Position[];
+          orders: Order[];
+          closedTrades: ClosedTrade[];
+          equityCurve: EquityPoint[];
+        };
+
+        if (isBackward) {
+          nextLedger = rewindLedgerToTime(
+            state.datasetMeta.id,
+            state,
+            cutoff,
+            state.baseCandles[idx].close,
+            state.baseCandles[0].time
+          );
+        } else if (idx > state.replay.cursorIndex && state.replay.active) {
+          // Jumping forward: run stops, targets, and pending orders across every skipped candle
+          let account = state.account;
+          let positions = state.positions;
+          let orders = state.orders;
+          let closedTrades = state.closedTrades;
+          let equityCurve = state.equityCurve;
+          for (let i = state.replay.cursorIndex + 1; i <= idx; i++) {
+            if (positions.length === 0 && !orders.some((o) => o.status === 'pending')) break;
+            const prevPosCount = positions.length;
+            const prevTrdCount = closedTrades.length;
+            const res = processBarExecution(
+              state.baseCandles[i],
+              account,
+              positions,
+              orders,
+              closedTrades,
+              equityCurve,
+              { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+            );
+            account = res.account;
+            positions = res.positions;
+            orders = res.orders;
+            closedTrades = res.closedTrades;
+            equityCurve = res.equityCurve;
+            if (positions.length !== prevPosCount || closedTrades.length !== prevTrdCount) {
+              recordLedgerCheckpoint(state.datasetMeta.id, state.baseCandles[i].time, {
+                account,
+                positions,
+                orders,
+                closedTrades,
+                equityCurve,
+              });
+            }
+          }
+          const marked = markToMarket(account, positions, state.baseCandles[idx].close);
+          nextLedger = {
+            account: marked.account,
+            positions: marked.positions,
+            orders,
+            closedTrades,
+            equityCurve,
+          };
+        } else {
+          const marked = markToMarket(state.account, state.positions, state.baseCandles[idx].close);
+          nextLedger = {
+            account: marked.account,
+            positions: marked.positions,
+            orders: state.orders,
+            closedTrades: state.closedTrades,
+            equityCurve: state.equityCurve,
+          };
+        }
+
         set((s) => ({
           activeTool: 'cursor',
           displayCandles: display,
-          account: marked.account,
-          positions: marked.positions,
+          account: nextLedger.account,
+          positions: nextLedger.positions,
+          orders: nextLedger.orders,
+          closedTrades: nextLedger.closedTrades,
+          equityCurve: nextLedger.equityCurve,
           goToDateOpen: false,
           jumpChartToken: s.jumpChartToken + 1,
           replay: {
@@ -1193,6 +1457,8 @@ export const useTradingStore = create<TradingStore>()(
 
           curIdx += 1;
           const nextBar = state.baseCandles[curIdx];
+          const prevPosLen = positions.length;
+          const prevTrdLen = closedTrades.length;
           const res = processBarExecution(
             nextBar,
             account,
@@ -1207,6 +1473,15 @@ export const useTradingStore = create<TradingStore>()(
           orders = res.orders;
           closedTrades = res.closedTrades;
           equityCurve = res.equityCurve;
+          if (positions.length !== prevPosLen || closedTrades.length !== prevTrdLen) {
+            recordLedgerCheckpoint(state.datasetMeta.id, nextBar.time, {
+              account,
+              positions,
+              orders,
+              closedTrades,
+              equityCurve,
+            });
+          }
 
           if (nextDrill && nextDrill.active && !nextDrill.debriefOpen) {
             let entrySide = nextDrill.entrySide;
@@ -1292,6 +1567,19 @@ export const useTradingStore = create<TradingStore>()(
                 barsPlayed: nextDrill.barsPlayed,
                 blindUsed: nextDrill.blindMode,
                 drawings: cloneDrawings(state.drawings),
+                tradeOverlay:
+                  entrySide && entryPrice !== null
+                    ? {
+                        side: entrySide,
+                        entryTime: newlyClosed[newlyClosed.length - 1]?.entryTime ?? nextDrill.startTime,
+                        entryPrice,
+                        exitTime: state.baseCandles[curIdx].time,
+                        exitPrice: newlyClosed[0]?.exitPrice ?? state.baseCandles[curIdx].close,
+                        quantity: entryQty,
+                        netPnL,
+                        exitReason: newlyClosed[0]?.exitReason,
+                      }
+                    : null,
                 completedAt: Date.now(),
               };
               nextDrillHistory = [record, ...state.drillHistory.filter((r) => r.id !== record.id)].slice(0, 200);
@@ -1349,13 +1637,21 @@ export const useTradingStore = create<TradingStore>()(
             state.timeframe,
             prev.cursorTime
           );
+          const cutoff = prev.cursorTime ?? state.baseCandles[prev.cursorIndex]?.time ?? 0;
+          const safe = rewindLedgerToTime(
+            state.datasetMeta.id,
+            prev,
+            cutoff,
+            state.baseCandles[prev.cursorIndex]?.close ?? 0,
+            state.baseCandles[0]?.time ?? cutoff
+          );
           set({
             displayCandles: display,
-            account: prev.account,
-            positions: prev.positions,
-            orders: prev.orders,
-            closedTrades: prev.closedTrades,
-            equityCurve: prev.equityCurve,
+            account: safe.account,
+            positions: safe.positions,
+            orders: safe.orders,
+            closedTrades: safe.closedTrades,
+            equityCurve: safe.equityCurve,
             replay: {
               ...state.replay,
               isPlaying: false,
@@ -1372,11 +1668,20 @@ export const useTradingStore = create<TradingStore>()(
             state.timeframe,
             cutoff
           );
-          const marked = markToMarket(state.account, state.positions, state.baseCandles[prevIdx].close);
+          const rewound = rewindLedgerToTime(
+            state.datasetMeta.id,
+            state,
+            cutoff,
+            state.baseCandles[prevIdx].close,
+            state.baseCandles[0].time
+          );
           set({
             displayCandles: display,
-            account: marked.account,
-            positions: marked.positions,
+            account: rewound.account,
+            positions: rewound.positions,
+            orders: rewound.orders,
+            closedTrades: rewound.closedTrades,
+            equityCurve: rewound.equityCurve,
             replay: {
               ...state.replay,
               isPlaying: false,
@@ -1463,6 +1768,17 @@ export const useTradingStore = create<TradingStore>()(
         const state = get();
         const activeBar = state.baseCandles[state.replay.active ? state.replay.cursorIndex : state.baseCandles.length - 1];
         if (!activeBar) return;
+
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+          state.pushToast('Quantity must be a positive number', 'warning');
+          return;
+        }
+        const refPrice = type === 'market' ? activeBar.close : (limitPrice ?? activeBar.close);
+        const levelCheck = validateLevelsForSide(side, refPrice, stopLoss, takeProfit);
+        if (!levelCheck.ok) {
+          state.pushToast(levelCheck.error, 'warning');
+          return;
+        }
         const qty = Math.max(1, Math.round(quantity));
 
         if (type === 'market') {
@@ -1478,6 +1794,18 @@ export const useTradingStore = create<TradingStore>()(
             state.positions,
             state.orders,
             state.equityCurve
+          );
+          recordLedgerCheckpoint(
+            state.datasetMeta.id,
+            activeBar.time,
+            {
+              account: res.account,
+              positions: res.positions,
+              orders: res.orders,
+              closedTrades: state.closedTrades,
+              equityCurve: res.equityCurve,
+            },
+            true
           );
           set({
             account: res.account,
@@ -1516,8 +1844,21 @@ export const useTradingStore = create<TradingStore>()(
           note,
           createdAtTime: activeBar.time,
         };
+        const nextOrders = [newOrder, ...state.orders];
+        recordLedgerCheckpoint(
+          state.datasetMeta.id,
+          activeBar.time,
+          {
+            account: state.account,
+            positions: state.positions,
+            orders: nextOrders,
+            closedTrades: state.closedTrades,
+            equityCurve: state.equityCurve,
+          },
+          true
+        );
         set({
-          orders: [newOrder, ...state.orders],
+          orders: nextOrders,
           bottomTab: 'orders',
           bottomDrawerOpen: true,
           orderDraft: null,
@@ -1529,28 +1870,66 @@ export const useTradingStore = create<TradingStore>()(
       },
 
       cancelOrder: (orderId) => {
-        set((s) => ({
-          orders: s.orders.map((o) => (o.id === orderId ? { ...o, status: 'cancelled' as const } : o)),
-        }));
-        get().pushToast('Order cancelled', 'info');
+        const state = get();
+        const bar = state.baseCandles[state.replay.active ? state.replay.cursorIndex : state.baseCandles.length - 1];
+        const nextOrders = state.orders.map((o) =>
+          o.id === orderId ? { ...o, status: 'cancelled' as const } : o
+        );
+        if (bar) {
+          recordLedgerCheckpoint(
+            state.datasetMeta.id,
+            bar.time,
+            {
+              account: state.account,
+              positions: state.positions,
+              orders: nextOrders,
+              closedTrades: state.closedTrades,
+              equityCurve: state.equityCurve,
+            },
+            true
+          );
+        }
+        set({ orders: nextOrders });
+        state.pushToast('Order cancelled', 'info');
       },
 
       modifyOrder: (orderId, patch) => {
-        set((s) => ({
-          orders: s.orders.map((o) => (o.id === orderId ? { ...o, ...patch } : o)),
-        }));
+        const state = get();
+        const ord = state.orders.find((o) => o.id === orderId);
+        if (!ord) return;
+        const nextPrice = patch.limitPrice ?? ord.limitPrice;
+        const nextSl = patch.stopLoss !== undefined ? patch.stopLoss : ord.stopLoss;
+        const nextTp = patch.takeProfit !== undefined ? patch.takeProfit : ord.takeProfit;
+        const check = validateLevelsForSide(ord.side, nextPrice, nextSl, nextTp);
+        if (!check.ok) return;
+        set({
+          orders: state.orders.map((o) => (o.id === orderId ? { ...o, ...patch } : o)),
+        });
       },
 
       updatePositionLevels: (positionId, stopLoss, takeProfit) => {
-        set((s) => ({
-          positions: s.positions.map((p) => (p.id === positionId ? { ...p, stopLoss, takeProfit } : p)),
-        }));
+        const state = get();
+        const pos = state.positions.find((p) => p.id === positionId);
+        if (!pos) return;
+        const check = validateLevelsForSide(pos.side, pos.entryPrice, stopLoss, takeProfit);
+        if (!check.ok) return;
+        set({
+          positions: state.positions.map((p) => (p.id === positionId ? { ...p, stopLoss, takeProfit } : p)),
+        });
       },
 
       moveSlToBreakeven: (positionId) => {
         const state = get();
         const pos = state.positions.find((p) => p.id === positionId);
         if (!pos) return;
+        const bar = state.baseCandles[state.replay.active ? state.replay.cursorIndex : state.baseCandles.length - 1];
+        if (bar) {
+          const isLosing = pos.side === 'buy' ? bar.close <= pos.entryPrice : bar.close >= pos.entryPrice;
+          if (isLosing) {
+            state.pushToast('Cannot move SL to breakeven while the trade is at or below entry', 'warning');
+            return;
+          }
+        }
         set({
           positions: state.positions.map((p) =>
             p.id === positionId ? { ...p, stopLoss: p.entryPrice } : p
@@ -1566,10 +1945,16 @@ export const useTradingStore = create<TradingStore>()(
         const bar = state.baseCandles[state.replay.active ? state.replay.cursorIndex : state.baseCandles.length - 1];
         if (!bar) return;
 
-        const closeQty = pos.quantity > 1 ? Math.floor(pos.quantity / 2) : pos.quantity;
+        const lot = Math.max(1, state.datasetMeta.lotSize ?? 1);
+        const closeQty = Math.floor(pos.quantity / lot / 2) * lot;
+        if (closeQty <= 0) {
+          state.pushToast(`Position (${pos.quantity}) is too small to split into whole lots (lot ${lot})`, 'warning');
+          return;
+        }
+        const exitPx = exitPriceWithSlippage(pos.side, bar.close, state.account.slippagePoints);
         const res = closePositionInternal(
           pos,
-          bar.close,
+          exitPx,
           bar.time,
           closeQty,
           closeQty < pos.quantity ? 'Partial Close (50%)' : 'Manual Close',
@@ -1582,11 +1967,24 @@ export const useTradingStore = create<TradingStore>()(
           ? state.positions.map((p) => (p.id === positionId ? res.updatedPosition! : p))
           : state.positions.filter((p) => p.id !== positionId);
         const marked = markToMarket(res.account, nextPositions, bar.close);
+        const nextCurve = updateLastEquityPoint(res.equityCurve, bar.time, marked.account);
+        recordLedgerCheckpoint(
+          state.datasetMeta.id,
+          bar.time,
+          {
+            account: marked.account,
+            positions: marked.positions,
+            orders: state.orders,
+            closedTrades: res.closedTrades,
+            equityCurve: nextCurve,
+          },
+          true
+        );
         set({
           account: marked.account,
           positions: marked.positions,
           closedTrades: res.closedTrades,
-          equityCurve: res.equityCurve,
+          equityCurve: nextCurve,
         });
         if (state.activeDrill && state.activeDrill.active && !state.activeDrill.debriefOpen) {
           set((s) => ({
@@ -1604,7 +2002,7 @@ export const useTradingStore = create<TradingStore>()(
           }
         }
         state.pushToast(
-          `Closed 50% (${closeQty}) @ ${bar.close.toFixed(2)} (${res.trade.netPnL >= 0 ? '+' : ''}${res.trade.netPnL.toFixed(2)})`,
+          `Closed 50% (${closeQty}) @ ${exitPx.toFixed(2)} (${res.trade.netPnL >= 0 ? '+' : ''}${res.trade.netPnL.toFixed(2)})`,
           res.trade.netPnL >= 0 ? 'success' : 'danger'
         );
       },
@@ -1616,9 +2014,10 @@ export const useTradingStore = create<TradingStore>()(
         const bar = state.baseCandles[state.replay.active ? state.replay.cursorIndex : state.baseCandles.length - 1];
         if (!bar) return;
 
+        const exitPx = exitPriceWithSlippage(pos.side, bar.close, state.account.slippagePoints);
         const res = closePositionInternal(
           pos,
-          bar.close,
+          exitPx,
           bar.time,
           pos.quantity,
           'Manual Close',
@@ -1629,11 +2028,24 @@ export const useTradingStore = create<TradingStore>()(
         );
         const nextPositions = state.positions.filter((p) => p.id !== positionId);
         const marked = markToMarket(res.account, nextPositions, bar.close);
+        const nextCurve = updateLastEquityPoint(res.equityCurve, bar.time, marked.account);
+        recordLedgerCheckpoint(
+          state.datasetMeta.id,
+          bar.time,
+          {
+            account: marked.account,
+            positions: marked.positions,
+            orders: state.orders,
+            closedTrades: res.closedTrades,
+            equityCurve: nextCurve,
+          },
+          true
+        );
         set({
           account: marked.account,
           positions: marked.positions,
           closedTrades: res.closedTrades,
-          equityCurve: res.equityCurve,
+          equityCurve: nextCurve,
         });
         if (state.activeDrill && state.activeDrill.active && !state.activeDrill.debriefOpen) {
           set((s) => ({
@@ -1651,7 +2063,7 @@ export const useTradingStore = create<TradingStore>()(
           }
         }
         state.pushToast(
-          `Closed ${pos.side.toUpperCase()} @ ${bar.close.toFixed(2)} (${res.trade.netPnL >= 0 ? '+' : ''}${res.trade.netPnL.toFixed(2)})`,
+          `Closed ${pos.side.toUpperCase()} @ ${exitPx.toFixed(2)} (${res.trade.netPnL >= 0 ? '+' : ''}${res.trade.netPnL.toFixed(2)})`,
           res.trade.netPnL >= 0 ? 'success' : 'danger'
         );
       },
@@ -1666,9 +2078,10 @@ export const useTradingStore = create<TradingStore>()(
         let closedTrades = state.closedTrades;
         let equityCurve = state.equityCurve;
         for (const pos of state.positions) {
+          const exitPx = exitPriceWithSlippage(pos.side, bar.close, account.slippagePoints);
           const res = closePositionInternal(
             pos,
-            bar.close,
+            exitPx,
             bar.time,
             pos.quantity,
             'Close All',
@@ -1682,11 +2095,24 @@ export const useTradingStore = create<TradingStore>()(
           equityCurve = res.equityCurve;
         }
         const marked = markToMarket(account, [], bar.close);
+        const nextCurve = updateLastEquityPoint(equityCurve, bar.time, marked.account);
+        recordLedgerCheckpoint(
+          state.datasetMeta.id,
+          bar.time,
+          {
+            account: marked.account,
+            positions: [],
+            orders: state.orders,
+            closedTrades,
+            equityCurve: nextCurve,
+          },
+          true
+        );
         set({
           account: marked.account,
           positions: [],
           closedTrades,
-          equityCurve,
+          equityCurve: nextCurve,
         });
         if (state.activeDrill && state.activeDrill.active && !state.activeDrill.debriefOpen) {
           const prevIds = new Set(state.closedTrades.map((t) => t.id));
@@ -1719,6 +2145,7 @@ export const useTradingStore = create<TradingStore>()(
         const currency = options?.currency ?? state.account.currency;
         const bar = state.baseCandles[state.replay.active ? state.replay.cursorIndex : state.baseCandles.length - 1];
         replayUndoStack = [];
+        clearDatasetCheckpoints(state.datasetMeta.id);
         set({
           account: {
             ...state.account,
@@ -1882,6 +2309,9 @@ export const useTradingStore = create<TradingStore>()(
           drillBlindDefault: blindMode,
           drillReturnState: returnState,
           activeDrill: nextDrill,
+          // Auto-clear previous drill's on-chart trade markers & review overlay when jumping to a new drill
+          reviewTradeOverlay: null,
+          chartTradesSinceTime: bar.time,
           drawings: [],
           selectedDrawingId: null,
           canUndoDrawing: false,
@@ -1921,6 +2351,7 @@ export const useTradingStore = create<TradingStore>()(
         const curBar = state.baseCandles[state.replay.cursorIndex];
         const endTime = curBar?.time ?? drill.startTime;
 
+        const matchedClosed = state.closedTrades.filter((t) => drill.tradeIds.includes(t.id));
         const record: DrillRecord = {
           id: drill.id,
           number: drill.number,
@@ -1943,6 +2374,19 @@ export const useTradingStore = create<TradingStore>()(
           barsPlayed: drill.barsPlayed,
           blindUsed: drill.blindMode,
           drawings: cloneDrawings(state.drawings),
+          tradeOverlay:
+            traded && drill.entrySide && drill.entryPrice !== null
+              ? {
+                  side: drill.entrySide,
+                  entryTime: matchedClosed[matchedClosed.length - 1]?.entryTime ?? drill.startTime,
+                  entryPrice: drill.entryPrice,
+                  exitTime: matchedClosed[0]?.exitTime ?? endTime,
+                  exitPrice: matchedClosed[0]?.exitPrice ?? curBar?.close ?? drill.entryPrice,
+                  quantity: drill.entryQty,
+                  netPnL: drill.netPnL,
+                  exitReason: matchedClosed[0]?.exitReason,
+                }
+              : null,
           completedAt: Date.now(),
         };
 
@@ -1988,6 +2432,8 @@ export const useTradingStore = create<TradingStore>()(
           selectedDrawingId: null,
           displayCandles: display,
           jumpChartToken: s.jumpChartToken + 1,
+          reviewTradeOverlay: rec.tradeOverlay ?? null,
+          chartTradesSinceTime: null,
           activeDrill: {
             id: rec.id,
             number: rec.number,
@@ -2035,6 +2481,8 @@ export const useTradingStore = create<TradingStore>()(
           set((s) => ({
             activeDrill: null,
             drillReturnState: null,
+            reviewTradeOverlay: null,
+            chartTradesSinceTime: null,
             drawings: ret.drawings,
             selectedDrawingId: null,
             timeframe: ret.timeframe,
@@ -2048,7 +2496,12 @@ export const useTradingStore = create<TradingStore>()(
             jumpChartToken: s.jumpChartToken + 1,
           }));
         } else {
-          set({ activeDrill: null, drillReturnState: null });
+          set({
+            activeDrill: null,
+            drillReturnState: null,
+            reviewTradeOverlay: null,
+            chartTradesSinceTime: null,
+          });
         }
         state.pushToast('Exited Drill Mode (main drawings restored)', 'info');
       },

@@ -15,6 +15,7 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
   const replay = useTradingStore((s) => s.replay);
   const precision = useTradingStore((s) => s.datasetMeta.pricePrecision);
   const lotSize = useTradingStore((s) => s.datasetMeta.lotSize ?? 1);
+  const datasetId = useTradingStore((s) => s.datasetMeta.id);
   const orderDraft = useTradingStore((s) => s.orderDraft);
   const setOrderDraft = useTradingStore((s) => s.setOrderDraft);
   const placeOrder = useTradingStore((s) => s.placeOrder);
@@ -33,10 +34,13 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
   const [quantity, setQuantity] = useState<string>(String(lotSize));
   const [note, setNote] = useState<string>('');
 
-  // Snap default quantity to 1 contract lot when switching derivatives
+  // Snap default quantity & clear stale prices when switching instruments
   useEffect(() => {
     setQuantity(String(lotSize));
-  }, [lotSize]);
+    setLimitPrice('');
+    setStopLoss('');
+    setTakeProfit('');
+  }, [lotSize, datasetId]);
 
   // Keep synced when "Place Order from Box" populates a draft
   useEffect(() => {

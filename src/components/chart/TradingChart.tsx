@@ -17,6 +17,7 @@ import { Candle } from '../../types/trading';
 import { DrawingOverlay } from './DrawingOverlay';
 import { DrawingPropertiesBar } from './DrawingPropertiesBar';
 import { PositionLinesOverlay } from './PositionLinesOverlay';
+import { TradeMarkersOverlay } from './TradeMarkersOverlay';
 
 interface ContextMenuState {
   x: number;
@@ -449,6 +450,14 @@ export const TradingChart: React.FC = () => {
 
       {/* Main 60fps Lightweight Charts Container */}
       <div ref={containerRef} className="absolute inset-0" />
+
+      {/* On-Chart Entry/Exit Trade Markers & Connecting Lines */}
+      <TradeMarkersOverlay
+        chart={chartInstance}
+        series={seriesInstance}
+        width={dimensions.width}
+        height={dimensions.height}
+      />
 
       {/* Synchronized Pure Canvas Drawing Overlay */}
       <DrawingOverlay

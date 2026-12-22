@@ -46,7 +46,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setResetError(null);
       setResetBusy(false);
     }
-  }, [open, account]);
+    // Intentionally reset form only when opening so active replay steps don't wipe user edits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   if (!open) return null;
 
