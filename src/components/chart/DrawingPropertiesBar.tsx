@@ -3,6 +3,7 @@ import {
   ArrowRightToLine,
   Eye,
   EyeOff,
+  FastForward,
   Lock,
   Send,
   Settings2,
@@ -39,6 +40,7 @@ export const DrawingPropertiesBar: React.FC = () => {
   const baseCandles = useTradingStore((s) => s.baseCandles);
   const replay = useTradingStore((s) => s.replay);
   const setOrderDraft = useTradingStore((s) => s.setOrderDraft);
+  const fastForwardToZone = useTradingStore((s) => s.fastForwardToZone);
 
   const [showFibLevels, setShowFibLevels] = useState(false);
 
@@ -159,7 +161,35 @@ export const DrawingPropertiesBar: React.FC = () => {
             <option value="top-right">Top-R</option>
             <option value="bottom-left">Bot-L</option>
           </select>
+
+          {replay.active && (
+            <button
+              title="Fast-forward replay until price taps this zone, then pause"
+              onClick={() =>
+                fastForwardToZone(drawing.start.price, drawing.end.price, drawing.label || 'Zone')
+              }
+              className="px-2 py-0.5 rounded bg-[#26a69a]/20 hover:bg-[#26a69a]/35 border border-[#26a69a]/50 text-[#5eead4] text-[10.5px] font-medium flex items-center gap-1 transition-colors"
+            >
+              <FastForward className="w-3 h-3" />
+              <span>Wait for Zone</span>
+            </button>
+          )}
         </>
+      )}
+
+      {/* Wait for Price on Horizontal Line / Ray */}
+      {replay.active && (drawing.type === 'hline' || drawing.type === 'hray') && (
+        <button
+          title="Fast-forward replay until price touches this level, then pause"
+          onClick={() => {
+            const p = drawing.type === 'hline' ? drawing.price : drawing.anchor.price;
+            fastForwardToZone(p, p, drawing.label || p.toFixed(2));
+          }}
+          className="px-2 py-0.5 rounded bg-[#26a69a]/20 hover:bg-[#26a69a]/35 border border-[#26a69a]/50 text-[#5eead4] text-[10.5px] font-medium flex items-center gap-1 transition-colors"
+        >
+          <FastForward className="w-3 h-3" />
+          <span>Wait for Price</span>
+        </button>
       )}
 
       {/* Line Style for Trendline / HLine / HRay */}

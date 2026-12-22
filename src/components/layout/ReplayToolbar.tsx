@@ -28,6 +28,8 @@ export const ReplayToolbar: React.FC = () => {
   const stepBackward = useTradingStore((s) => s.stepBackward);
   const setReplaySpeed = useTradingStore((s) => s.setReplaySpeed);
   const setReplayStepMode = useTradingStore((s) => s.setReplayStepMode);
+  const fastForwardMinutes = useTradingStore((s) => s.fastForwardMinutes);
+  const fastForwardToNextSession = useTradingStore((s) => s.fastForwardToNextSession);
   const exitReplay = useTradingStore((s) => s.exitReplay);
   const activeDrill = useTradingStore((s) => s.activeDrill);
   const blindHidden = Boolean(activeDrill?.active && activeDrill.blindMode && !activeDrill.revealed);
@@ -162,6 +164,37 @@ export const ReplayToolbar: React.FC = () => {
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Quick Skip Row (Wait for Liquidity Zone / Session Open) */}
+      {replay.active && (
+        <div className="flex items-center justify-center gap-1 pt-1 border-t border-[#2a2e39]/70 text-[10px] font-mono">
+          <span className="text-[#787b86] font-sans mr-0.5">Skip:</span>
+          <button
+            onClick={() => fastForwardMinutes(15)}
+            disabled={replay.cursorIndex >= baseCandlesCount - 1}
+            className="px-1.5 py-0.5 rounded bg-[#131722] hover:bg-[#2962ff]/25 border border-[#2a2e39] text-[#d1d4dc] disabled:opacity-30"
+          >
+            +15m
+          </button>
+          <button
+            onClick={() => fastForwardMinutes(60)}
+            disabled={replay.cursorIndex >= baseCandlesCount - 1}
+            className="px-1.5 py-0.5 rounded bg-[#131722] hover:bg-[#2962ff]/25 border border-[#2a2e39] text-[#d1d4dc] disabled:opacity-30"
+          >
+            +1H
+          </button>
+          <button
+            onClick={() => fastForwardToNextSession()}
+            disabled={replay.cursorIndex >= baseCandlesCount - 1}
+            className="px-1.5 py-0.5 rounded bg-[#131722] hover:bg-[#2962ff]/25 border border-[#2a2e39] text-[#d1d4dc] disabled:opacity-30"
+          >
+            Next Day
+          </button>
+          <span className="hidden sm:inline text-[#5d606b] font-sans ml-1">
+            • Or draw a Zone / H-Line → <strong>Wait for Zone</strong>
+          </span>
+        </div>
+      )}
     </div>
   );
 };

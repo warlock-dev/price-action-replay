@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyDrillOutcome,
   computeDrillStats,
+  findNextSessionOpenIndex,
+  findNextZoneTouchIndex,
   formatBlindTimestamp,
   getIstDayKey,
   getIstMinutesOfDay,
@@ -124,5 +126,29 @@ describe('drillEngine', () => {
     expect(stats.bestSetup?.tag).toBe('Liquidity Sweep');
     expect(classifyDrillOutcome(0, false)).toBe('skipped');
     expect(classifyDrillOutcome(100, true)).toBe('win');
+  });
+
+  it('finds the exact future bar touching a zone or single price level', () => {
+    const bars: Candle[] = [
+      { time: 0, open: 100, high: 105, low: 98, close: 102, volume: 0 },
+      { time: 60, open: 102, high: 108, low: 101, close: 107, volume: 0 },
+      { time: 120, open: 107, high: 112, low: 106, close: 111, volume: 0 },
+      { time: 180, open: 111, high: 114, low: 94, close: 95, volume: 0 },
+    ];
+    // Demand zone [90, 95] touched first on bar 3
+    expect(findNextZoneTouchIndex(bars, 0, 90, 95)).toBe(3);
+    // Single resistance level 110 touched first on bar 2
+    expect(findNextZoneTouchIndex(bars, 0, 110, 110)).toBe(2);
+    // Unreached zone returns -1
+    expect(findNextZoneTouchIndex(bars, 0, 80, 85)).toBe(-1);
+  });
+
+  it('finds the first bar of the next IST trading session', () => {
+    const candles = makeSessionCandles([
+      { y: 2025, m: 3, d: 3 },
+      { y: 2025, m: 3, d: 4 },
+    ]);
+    expect(findNextSessionOpenIndex(candles, 120)).toBe(375);
+    expect(findNextSessionOpenIndex(candles, 375)).toBe(-1);
   });
 });

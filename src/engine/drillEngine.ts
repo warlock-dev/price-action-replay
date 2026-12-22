@@ -160,6 +160,43 @@ export function classifyDrillOutcome(netPnL: number, traded: boolean): DrillOutc
   return 'breakeven';
 }
 
+/**
+ * Find the first bar index strictly after `fromIndex` whose [low, high] overlaps
+ * the target price zone [zoneLow, zoneHigh] (pass zoneLow === zoneHigh for a level).
+ * Returns -1 if price never touches the zone in the remaining candles.
+ */
+export function findNextZoneTouchIndex(
+  candles: Candle[],
+  fromIndex: number,
+  zoneLow: number,
+  zoneHigh: number
+): number {
+  const lo = Math.min(zoneLow, zoneHigh);
+  const hi = Math.max(zoneLow, zoneHigh);
+  for (let i = Math.max(0, fromIndex + 1); i < candles.length; i++) {
+    const b = candles[i];
+    if (b.high >= lo && b.low <= hi) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Find the first bar index strictly after `fromIndex` that falls on a later IST trading day
+ * (e.g., jumping straight to the next session's 09:15 IST open).
+ */
+export function findNextSessionOpenIndex(candles: Candle[], fromIndex: number): number {
+  if (fromIndex < 0 || fromIndex >= candles.length - 1) return -1;
+  const curDay = getIstDayKey(candles[fromIndex].time);
+  for (let i = fromIndex + 1; i < candles.length; i++) {
+    if (getIstDayKey(candles[i].time) !== curDay) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function computeDrillStats(history: DrillRecord[]): DrillStats {
   const traded = history.filter((r) => r.outcome !== 'skipped');
   const wins = traded.filter((r) => r.outcome === 'win').length;

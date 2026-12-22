@@ -28,6 +28,8 @@ import {
 } from '../types/trading';
 import {
   classifyDrillOutcome,
+  findNextSessionOpenIndex,
+  findNextZoneTouchIndex,
   getIstDayKey,
   pickRandomDrillIndex,
   pickWeightedYear,
@@ -281,6 +283,9 @@ export interface TradingStore {
   setReplayStepMode: (mode: 'timeframe' | 'base') => void;
   stepForward: (steps?: number) => void;
   stepBackward: () => void;
+  fastForwardMinutes: (minutes: number) => void;
+  fastForwardToNextSession: () => void;
+  fastForwardToZone: (zoneLow: number, zoneHigh: number, label?: string) => void;
 
   // Trading actions
   placeOrder: (params: {
@@ -1380,6 +1385,77 @@ export const useTradingStore = create<TradingStore>()(
             },
           });
         }
+      },
+
+      fastForwardMinutes: (minutes) => {
+        const state = get();
+        if (!state.replay.active) return;
+        const maxIdx = state.baseCandles.length - 1;
+        if (state.replay.cursorIndex >= maxIdx) {
+          state.pushToast('Already at the end of loaded data', 'info');
+          return;
+        }
+        const targetTime = state.baseCandles[state.replay.cursorIndex].time + minutes * 60;
+        let targetIdx = state.replay.cursorIndex + 1;
+        while (targetIdx < maxIdx && state.baseCandles[targetIdx].time < targetTime) {
+          targetIdx += 1;
+        }
+        const deltaBase = Math.max(1, targetIdx - state.replay.cursorIndex);
+        // Temporarily step in base mode so exact target minute is reached while checking every bar
+        const prevMode = state.replay.stepMode;
+        set({ replay: { ...state.replay, isPlaying: false, stepMode: 'base' } });
+        get().stepForward(deltaBase);
+        set((s) => ({ replay: { ...s.replay, stepMode: prevMode } }));
+      },
+
+      fastForwardToNextSession: () => {
+        const state = get();
+        if (!state.replay.active) return;
+        const targetIdx = findNextSessionOpenIndex(state.baseCandles, state.replay.cursorIndex);
+        if (targetIdx < 0) {
+          state.pushToast('No later trading day in loaded data', 'info');
+          return;
+        }
+        const deltaBase = targetIdx - state.replay.cursorIndex;
+        const prevMode = state.replay.stepMode;
+        set({ replay: { ...state.replay, isPlaying: false, stepMode: 'base' } });
+        get().stepForward(deltaBase);
+        set((s) => ({
+          jumpChartToken: s.jumpChartToken + 1,
+          replay: { ...s.replay, stepMode: prevMode },
+        }));
+      },
+
+      fastForwardToZone: (zoneLow, zoneHigh, label) => {
+        const state = get();
+        if (!state.replay.active) {
+          state.pushToast('Start Replay or a Random Drill first to wait for price', 'warning');
+          return;
+        }
+        const targetIdx = findNextZoneTouchIndex(
+          state.baseCandles,
+          state.replay.cursorIndex,
+          zoneLow,
+          zoneHigh
+        );
+        const desc = label?.trim() || (zoneLow === zoneHigh ? `${zoneLow.toFixed(2)}` : `${Math.min(zoneLow, zoneHigh).toFixed(2)}–${Math.max(zoneLow, zoneHigh).toFixed(2)}`);
+        if (targetIdx < 0) {
+          state.pushToast(`Price did not reach "${desc}" in the loaded data`, 'warning');
+          return;
+        }
+        const deltaBase = targetIdx - state.replay.cursorIndex;
+        const prevMode = state.replay.stepMode;
+        set({ replay: { ...state.replay, isPlaying: false, stepMode: 'base' } });
+        get().stepForward(deltaBase);
+        set((s) => ({
+          jumpChartToken: s.jumpChartToken + 1,
+          replay: { ...s.replay, isPlaying: false, stepMode: prevMode },
+        }));
+        const bar = get().baseCandles[get().replay.cursorIndex];
+        get().pushToast(
+          `Paused — price tapped "${desc}" (${deltaBase}m skipped, close ${bar?.close.toFixed(2) ?? ''})`,
+          'success'
+        );
       },
 
       // --- Paper Trading Actions ---
