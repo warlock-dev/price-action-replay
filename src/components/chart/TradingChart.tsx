@@ -12,6 +12,7 @@ import {
 } from 'lightweight-charts';
 import { useTradingStore } from '../../store/useTradingStore';
 import { formatPrice, formatTimestamp, formatVolume } from '../../utils/format';
+import { formatBlindTimestamp } from '../../engine/drillEngine';
 import { Candle } from '../../types/trading';
 import { DrawingOverlay } from './DrawingOverlay';
 import { DrawingPropertiesBar } from './DrawingPropertiesBar';
@@ -49,6 +50,8 @@ export const TradingChart: React.FC = () => {
   const resetChartToken = useTradingStore((s) => s.resetChartToken);
   const jumpChartToken = useTradingStore((s) => s.jumpChartToken);
   const replay = useTradingStore((s) => s.replay);
+  const activeDrill = useTradingStore((s) => s.activeDrill);
+  const blindHidden = Boolean(activeDrill?.active && activeDrill.blindMode && !activeDrill.revealed);
 
   // Initialize lightweight-charts instance once
   useEffect(() => {
@@ -96,15 +99,21 @@ export const TradingChart: React.FC = () => {
         minBarSpacing: 1.5,
         tickMarkFormatter: (time: Time) => {
           if (typeof time !== 'number') return '';
-          const tz = useTradingStore.getState().timezone;
-          const tf = useTradingStore.getState().timeframe;
-          return formatTimestamp(time, tz, tf === '1D' ? 'dateOnly' : 'axis');
+          const st = useTradingStore.getState();
+          if (st.activeDrill?.active && st.activeDrill.blindMode && !st.activeDrill.revealed) {
+            return formatBlindTimestamp(time, st.activeDrill.startTime).replace(/^Day D • /, '');
+          }
+          return formatTimestamp(time, st.timezone, st.timeframe === '1D' ? 'dateOnly' : 'axis');
         },
       },
       localization: {
         timeFormatter: (time: Time) => {
           if (typeof time !== 'number') return '';
-          return formatTimestamp(time, useTradingStore.getState().timezone, 'short');
+          const st = useTradingStore.getState();
+          if (st.activeDrill?.active && st.activeDrill.blindMode && !st.activeDrill.revealed) {
+            return formatBlindTimestamp(time, st.activeDrill.startTime);
+          }
+          return formatTimestamp(time, st.timezone, 'short');
         },
       },
       handleScale: {
@@ -211,17 +220,25 @@ export const TradingChart: React.FC = () => {
       timeScale: {
         tickMarkFormatter: (time: Time) => {
           if (typeof time !== 'number') return '';
+          const st = useTradingStore.getState();
+          if (st.activeDrill?.active && st.activeDrill.blindMode && !st.activeDrill.revealed) {
+            return formatBlindTimestamp(time, st.activeDrill.startTime).replace(/^Day D • /, '');
+          }
           return formatTimestamp(time, timezone, timeframe === '1D' ? 'dateOnly' : 'axis');
         },
       },
       localization: {
         timeFormatter: (time: Time) => {
           if (typeof time !== 'number') return '';
+          const st = useTradingStore.getState();
+          if (st.activeDrill?.active && st.activeDrill.blindMode && !st.activeDrill.revealed) {
+            return formatBlindTimestamp(time, st.activeDrill.startTime);
+          }
           return formatTimestamp(time, timezone, 'short');
         },
       },
     });
-  }, [timezone, timeframe]);
+  }, [timezone, timeframe, blindHidden]);
 
   // Feed candles into lightweight-charts with zero-flicker incremental replay updates!
   useEffect(() => {

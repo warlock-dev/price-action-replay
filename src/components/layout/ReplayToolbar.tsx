@@ -12,6 +12,7 @@ import {
 import { useTradingStore } from '../../store/useTradingStore';
 import { REPLAY_SPEEDS, ReplaySpeed } from '../../types/trading';
 import { formatTimestamp } from '../../utils/format';
+import { formatBlindTimestamp } from '../../engine/drillEngine';
 
 export const ReplayToolbar: React.FC = () => {
   const replay = useTradingStore((s) => s.replay);
@@ -28,6 +29,8 @@ export const ReplayToolbar: React.FC = () => {
   const setReplaySpeed = useTradingStore((s) => s.setReplaySpeed);
   const setReplayStepMode = useTradingStore((s) => s.setReplayStepMode);
   const exitReplay = useTradingStore((s) => s.exitReplay);
+  const activeDrill = useTradingStore((s) => s.activeDrill);
+  const blindHidden = Boolean(activeDrill?.active && activeDrill.blindMode && !activeDrill.revealed);
 
   if (!replay.active && !replay.selectingCut) return null;
 
@@ -50,7 +53,9 @@ export const ReplayToolbar: React.FC = () => {
           />
           {replay.cursorTime !== null && (
             <span className="text-[10px] font-mono text-[#9ca3af] tabular-nums shrink-0">
-              {formatTimestamp(replay.cursorTime, timezone, 'short')}
+              {blindHidden && activeDrill
+                ? formatBlindTimestamp(replay.cursorTime, activeDrill.startTime)
+                : formatTimestamp(replay.cursorTime, timezone, 'short')}
             </span>
           )}
         </div>

@@ -6,6 +6,7 @@ import {
   exportEquityCurveToCsv,
   exportTradesToCsv,
 } from '../../engine/analytics';
+import { computeDrillStats } from '../../engine/drillEngine';
 import {
   formatMoney,
   formatPercent,
@@ -34,18 +35,23 @@ export const BottomDrawer: React.FC<{ mobileOpen?: boolean; onMobileClose?: () =
   const closePosition = useTradingStore((s) => s.closePosition);
   const closeAllPositions = useTradingStore((s) => s.closeAllPositions);
   const cancelOrder = useTradingStore((s) => s.cancelOrder);
+  const drillHistory = useTradingStore((s) => s.drillHistory);
+  const reviewDrillRecord = useTradingStore((s) => s.reviewDrillRecord);
+  const clearDrillHistory = useTradingStore((s) => s.clearDrillHistory);
 
   const pendingOrders = useMemo(() => orders.filter((o) => o.status === 'pending'), [orders]);
   const metrics = useMemo(
     () => computeAnalyticsMetrics(closedTrades, account.startingBalance, equityCurve),
     [closedTrades, account.startingBalance, equityCurve]
   );
+  const drillStats = useMemo(() => computeDrillStats(drillHistory), [drillHistory]);
 
   const tabs: Array<{ id: BottomTab; label: string; badge?: number }> = [
     { id: 'positions', label: 'Open Positions', badge: positions.length || undefined },
     { id: 'orders', label: 'Pending Orders', badge: pendingOrders.length || undefined },
     { id: 'history', label: 'Trade History', badge: closedTrades.length || undefined },
     { id: 'analytics', label: 'Analytics' },
+    { id: 'drills', label: 'Drills', badge: drillHistory.length || undefined },
   ];
 
   return (
@@ -114,6 +120,14 @@ export const BottomDrawer: React.FC<{ mobileOpen?: boolean; onMobileClose?: () =
                 <span>Equity CSV</span>
               </button>
             </>
+          )}
+          {tab === 'drills' && open && drillHistory.length > 0 && (
+            <button
+              onClick={clearDrillHistory}
+              className="px-2 py-0.5 rounded bg-[#ef5350]/15 hover:bg-[#ef5350]/25 text-[#f87171] text-[10.5px] font-medium"
+            >
+              Clear Drills
+            </button>
           )}
           <button
             onClick={() => (mobileOpen && onMobileClose ? onMobileClose() : setOpen(!open))}
@@ -418,6 +432,137 @@ export const BottomDrawer: React.FC<{ mobileOpen?: boolean; onMobileClose?: () =
                   points={equityCurve.map((p) => p.equity)}
                   baseline={account.startingBalance}
                 />
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: RANDOM PA DRILLS & SETUP BREAKDOWN */}
+          {tab === 'drills' && (
+            <div className="p-2.5 grid grid-cols-1 lg:grid-cols-12 gap-3 h-full overflow-y-auto">
+              <div className="lg:col-span-5 space-y-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-1.5">
+                  <StatCard
+                    label="Drill Win Rate"
+                    value={`${drillStats.winRate.toFixed(1)}%`}
+                    sub={`${drillStats.wins}W / ${drillStats.losses}L / ${drillStats.skippedCount}S`}
+                    tone={drillStats.winRate >= 50 ? 'bull' : drillStats.tradedCount > 0 ? 'bear' : 'neutral'}
+                  />
+                  <StatCard
+                    label="Drill Net PnL"
+                    value={formatMoney(drillStats.totalNetPnL, account.currency, { signed: true, decimals: 0 })}
+                    sub={`${drillStats.tradedCount} traded reps`}
+                    tone={drillStats.totalNetPnL > 0 ? 'bull' : drillStats.totalNetPnL < 0 ? 'bear' : 'neutral'}
+                  />
+                  <StatCard
+                    label="Avg R / Expectancy"
+                    value={
+                      drillStats.avgR !== null
+                        ? `${drillStats.avgR >= 0 ? '+' : ''}${drillStats.avgR.toFixed(2)}R`
+                        : '—'
+                    }
+                    sub={drillStats.bestSetup ? `Best: ${drillStats.bestSetup.tag}` : 'Tag setups to track'}
+                    tone={drillStats.avgR !== null && drillStats.avgR > 0 ? 'bull' : drillStats.avgR !== null && drillStats.avgR < 0 ? 'bear' : 'neutral'}
+                  />
+                  <StatCard
+                    label="Avg MFE / MAE"
+                    value={
+                      drillStats.avgMfePoints !== null
+                        ? `+${drillStats.avgMfePoints.toFixed(1)} / -${(drillStats.avgMaePoints ?? 0).toFixed(1)}`
+                        : '—'
+                    }
+                    sub="points per drill"
+                    tone="neutral"
+                  />
+                </div>
+
+                {drillStats.bySetup.length > 0 && (
+                  <div className="bg-[#131722] border border-[#2a2e39] rounded p-2">
+                    <div className="text-[10px] text-[#787b86] uppercase tracking-wide mb-1">
+                      Setup Performance
+                    </div>
+                    <div className="space-y-1">
+                      {drillStats.bySetup.map((s) => (
+                        <div key={s.tag} className="flex items-center justify-between text-[10.5px] font-mono">
+                          <span className="text-[#d1d4dc] font-sans truncate">{s.tag} ({s.count})</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[#787b86]">{s.winRate.toFixed(0)}%</span>
+                            <span className={s.netPnL >= 0 ? 'text-[#26a69a]' : 'text-[#ef5350]'}>
+                              {formatMoney(s.netPnL, account.currency, { signed: true, decimals: 0 })}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-7 bg-[#131722] border border-[#2a2e39] rounded overflow-auto">
+                {drillHistory.length === 0 ? (
+                  <div className="p-6 text-center text-[11.5px] text-[#787b86]">
+                    No drills completed yet. Click <strong>Random Drill</strong> in the top toolbar to practice on a random day!
+                  </div>
+                ) : (
+                  <table className="w-full text-[11px] font-mono">
+                    <thead className="bg-[#1a1e28] text-[#787b86] text-[10px] uppercase sticky top-0">
+                      <tr>
+                        <th className="px-2 py-1 text-left">#</th>
+                        <th className="px-2 py-1 text-left">Date</th>
+                        <th className="px-2 py-1 text-left">Symbol</th>
+                        <th className="px-2 py-1 text-left">Result</th>
+                        <th className="px-2 py-1 text-right">Net PnL</th>
+                        <th className="px-2 py-1 text-right">R</th>
+                        <th className="px-2 py-1 text-left">Setup</th>
+                        <th className="px-2 py-1 text-right">Review</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {drillHistory.map((r) => (
+                        <tr key={r.id} className="border-t border-[#2a2e39]/60 hover:bg-[#1e222d]">
+                          <td className="px-2 py-1 text-[#9ca3af]">{r.number}</td>
+                          <td className="px-2 py-1 text-[#e2e8f0]">{r.dayKey}</td>
+                          <td className="px-2 py-1 text-[#9ca3af]">{r.symbol}</td>
+                          <td className="px-2 py-1">
+                            <span
+                              className={`px-1.5 py-0.2 rounded text-[9.5px] uppercase font-semibold ${
+                                r.outcome === 'win'
+                                  ? 'bg-[#26a69a]/20 text-[#5eead4]'
+                                  : r.outcome === 'loss'
+                                    ? 'bg-[#ef5350]/20 text-[#fca5a5]'
+                                    : 'bg-[#2a2e39] text-[#9ca3af]'
+                              }`}
+                            >
+                              {r.outcome}
+                            </span>
+                          </td>
+                          <td
+                            className={`px-2 py-1 text-right tabular-nums ${
+                              r.netPnL > 0 ? 'text-[#26a69a]' : r.netPnL < 0 ? 'text-[#ef5350]' : 'text-[#9ca3af]'
+                            }`}
+                          >
+                            {r.outcome === 'skipped'
+                              ? '—'
+                              : formatMoney(r.netPnL, account.currency, { signed: true, decimals: 0 })}
+                          </td>
+                          <td className="px-2 py-1 text-right text-[#d1d4dc]">
+                            {r.rMultiple !== null ? `${r.rMultiple >= 0 ? '+' : ''}${r.rMultiple.toFixed(1)}R` : '—'}
+                          </td>
+                          <td className="px-2 py-1 font-sans text-[#9ca3af] truncate max-w-[110px]">
+                            {r.setupTag ?? '—'}
+                          </td>
+                          <td className="px-2 py-1 text-right">
+                            <button
+                              onClick={() => void reviewDrillRecord(r.id)}
+                              className="px-2 py-0.5 rounded bg-[#2962ff]/20 hover:bg-[#2962ff]/35 text-[#93c5fd] text-[10px] font-sans"
+                            >
+                              Review
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </div>
           )}

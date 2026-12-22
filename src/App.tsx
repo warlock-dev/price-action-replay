@@ -6,6 +6,7 @@ import { TradingChart } from './components/chart/TradingChart';
 import { OrderTicketPanel } from './components/layout/OrderTicketPanel';
 import { BottomDrawer } from './components/layout/BottomDrawer';
 import { ReplayToolbar } from './components/layout/ReplayToolbar';
+import { DrillHud } from './components/chart/DrillHud';
 import { MobileNavBar, MobilePanel } from './components/layout/MobileNavBar';
 import { CsvUploadModal } from './components/modals/CsvUploadModal';
 import { SettingsModal } from './components/modals/SettingsModal';
@@ -158,7 +159,8 @@ export function App() {
       {/* Mobile Bottom Navigation Bar */}
       <MobileNavBar activePanel={mobilePanel} onSelectPanel={setMobilePanel} />
 
-      {/* Floating Bar Replay Transport Controls */}
+      {/* Floating Bar Replay Transport Controls & Random Drill HUD */}
+      <DrillHud />
       <ReplayToolbar />
 
       {/* Modals & Toasts */}

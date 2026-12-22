@@ -369,3 +369,110 @@ export interface ToastMessage {
   message: string;
   tone: 'info' | 'success' | 'danger' | 'warning';
 }
+
+// ============================================================
+// Random Price Action Drill Mode
+// ============================================================
+
+export type DrillMode = 'intraday' | 'open' | 'any';
+
+export type DrillOutcome = 'win' | 'loss' | 'breakeven' | 'skipped';
+
+export const DRILL_SETUP_TAGS = [
+  'Demand / Supply',
+  'Liquidity Sweep',
+  'BOS / CHoCH',
+  'FVG',
+  'Breakout',
+  'Reversal',
+  'Range / Chop',
+] as const;
+
+export type DrillSetupTag = (typeof DRILL_SETUP_TAGS)[number];
+
+export interface ActiveDrillState {
+  id: string;
+  number: number;
+  active: boolean;
+  datasetId: string;
+  symbol: string;
+  mode: DrillMode;
+  /** OFF by default per user preference */
+  blindMode: boolean;
+  revealed: boolean;
+  startTime: number;
+  startIndex: number;
+  /** Day string (YYYY-MM-DD IST) used to avoid repeating the same day */
+  dayKey: string;
+  /** Baseline account balance when the drill started */
+  startBalance: number;
+  /** Real-time trade tracking while drill is running */
+  setupTag: DrillSetupTag | null;
+  note: string;
+  /** Entry tracking for MFE / MAE calculation (in price points & ₹) */
+  entrySide: OrderSide | null;
+  entryPrice: number | null;
+  entryQty: number;
+  mfePoints: number;
+  maePoints: number;
+  /** Accumulated closed trade IDs belonging to this drill */
+  tradeIds: string[];
+  /** Whether debrief card is currently open */
+  debriefOpen: boolean;
+  outcome: DrillOutcome | null;
+  netPnL: number;
+  rMultiple: number | null;
+  barsPlayed: number;
+}
+
+export interface DrillRecord {
+  id: string;
+  number: number;
+  datasetId: string;
+  symbol: string;
+  mode: DrillMode;
+  dayKey: string;
+  startTime: number;
+  endTime: number;
+  outcome: DrillOutcome;
+  side: OrderSide | null;
+  entryPrice: number | null;
+  quantity: number;
+  netPnL: number;
+  rMultiple: number | null;
+  mfePoints: number;
+  maePoints: number;
+  setupTag: DrillSetupTag | null;
+  note?: string;
+  barsPlayed: number;
+  blindUsed: boolean;
+  /** Saved chart drawings for tape review */
+  drawings: DrawingObject[];
+  completedAt: number;
+}
+
+export interface DrillSetupBreakdown {
+  tag: string;
+  count: number;
+  wins: number;
+  winRate: number;
+  netPnL: number;
+  avgR: number | null;
+}
+
+export interface DrillStats {
+  totalDrills: number;
+  tradedCount: number;
+  skippedCount: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  winRate: number;
+  totalNetPnL: number;
+  avgR: number | null;
+  expectancyR: number | null;
+  avgMfePoints: number | null;
+  avgMaePoints: number | null;
+  bestSetup: DrillSetupBreakdown | null;
+  bySetup: DrillSetupBreakdown[];
+}

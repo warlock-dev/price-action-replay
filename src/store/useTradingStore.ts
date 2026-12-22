@@ -2,12 +2,16 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import {
   AccountState,
+  ActiveDrillState,
   Candle,
   ClosedTrade,
   CurrencyCode,
   DatasetMeta,
   DrawingObject,
   DrawingTool,
+  DrillMode,
+  DrillRecord,
+  DrillSetupTag,
   EquityPoint,
   FillAssumption,
   Order,
@@ -22,6 +26,13 @@ import {
   TimezoneMode,
   ToastMessage,
 } from '../types/trading';
+import {
+  classifyDrillOutcome,
+  getIstDayKey,
+  pickRandomDrillIndex,
+  pickWeightedYear,
+  updateMfeMae,
+} from '../engine/drillEngine';
 import {
   DEMO_INSTRUMENT_IDS,
   LEGACY_DEMO_ID_MAP,
@@ -72,7 +83,14 @@ export interface DatasetWorkspace {
   replay: ReplayState;
 }
 
-export type BottomTab = 'positions' | 'orders' | 'history' | 'analytics';
+export type BottomTab = 'positions' | 'orders' | 'history' | 'analytics' | 'drills';
+
+interface DrillReturnState {
+  datasetId: string;
+  drawings: DrawingObject[];
+  replay: ReplayState;
+  timeframe: Timeframe;
+}
 
 const STORAGE_KEY = 'pa-replay-state-v2';
 const BACKUP_KEY_PREFIX = 'pa-replay-backup-v2';
@@ -206,6 +224,13 @@ export interface TradingStore {
   equityCurve: EquityPoint[];
   orderDraft: OrderDraft | null;
 
+  // --- Drill Mode ---
+  drillMode: DrillMode;
+  drillBlindDefault: boolean;
+  drillHistory: DrillRecord[];
+  activeDrill: ActiveDrillState | null;
+  drillReturnState: DrillReturnState | null;
+
   // --- UI Chrome ---
   bottomDrawerOpen: boolean;
   bottomTab: BottomTab;
@@ -285,6 +310,18 @@ export interface TradingStore {
     fillAssumption: FillAssumption;
   }>) => void;
 
+  // --- Drill actions ---
+  setDrillMode: (mode: DrillMode) => void;
+  setDrillBlindMode: (blind: boolean) => void;
+  setDrillSetupTag: (tag: DrillSetupTag | null) => void;
+  setDrillNote: (note: string) => void;
+  startRandomDrill: (options?: { mode?: DrillMode; blindMode?: boolean }) => Promise<void>;
+  revealActiveDrill: () => void;
+  finishActiveDrill: (skipped?: boolean) => void;
+  reviewDrillRecord: (recordId: string) => Promise<void>;
+  exitDrillMode: () => void;
+  clearDrillHistory: () => void;
+
   // UI actions
   setBottomDrawerOpen: (open: boolean) => void;
   setBottomTab: (tab: BottomTab) => void;
@@ -345,6 +382,12 @@ export const useTradingStore = create<TradingStore>()(
         },
       ],
       orderDraft: null,
+
+      drillMode: 'intraday',
+      drillBlindDefault: false,
+      drillHistory: [],
+      activeDrill: null,
+      drillReturnState: null,
 
       bottomDrawerOpen: true,
       bottomTab: 'positions',
@@ -1125,6 +1168,10 @@ export const useTradingStore = create<TradingStore>()(
           baseStepsToRun = probe - curIdx;
         }
 
+        const prevPositionsCount = positions.length;
+        const prevClosedIds = new Set(closedTrades.map((t) => t.id));
+        let nextDrill = state.activeDrill;
+
         for (let s = 0; s < baseStepsToRun; s++) {
           if (!useTfStep) {
             replayUndoStack.push({
@@ -1156,9 +1203,97 @@ export const useTradingStore = create<TradingStore>()(
           closedTrades = res.closedTrades;
           equityCurve = res.equityCurve;
 
+          if (nextDrill && nextDrill.active && !nextDrill.debriefOpen) {
+            let entrySide = nextDrill.entrySide;
+            let entryPrice = nextDrill.entryPrice;
+            let entryQty = nextDrill.entryQty;
+            if (entryPrice === null && positions.length > 0) {
+              const p = positions[0];
+              entrySide = p.side;
+              entryPrice = p.entryPrice;
+              entryQty = p.quantity;
+            }
+            let mfePoints = nextDrill.mfePoints;
+            let maePoints = nextDrill.maePoints;
+            if (entrySide !== null && entryPrice !== null) {
+              const mm = updateMfeMae(entrySide, entryPrice, nextBar, mfePoints, maePoints);
+              mfePoints = mm.mfePoints;
+              maePoints = mm.maePoints;
+            }
+            nextDrill = {
+              ...nextDrill,
+              entrySide,
+              entryPrice,
+              entryQty,
+              mfePoints,
+              maePoints,
+              barsPlayed: nextDrill.barsPlayed + 1,
+            };
+          }
+
           for (const ev of res.events) {
             collectedEvents.push(ev.label);
             collectedTones.push(ev.type === 'tp' ? 'success' : ev.type === 'sl' ? 'danger' : 'info');
+          }
+        }
+
+        // Check if active drill just closed its trade(s) during this step
+        let nextDrillHistory = state.drillHistory;
+        let autoDebriefPause = false;
+        if (nextDrill && nextDrill.active && !nextDrill.debriefOpen) {
+          const newlyClosed = closedTrades.filter((t) => !prevClosedIds.has(t.id));
+          if (newlyClosed.length > 0) {
+            const addedIds = newlyClosed.map((t) => t.id);
+            const tradeIds = [...nextDrill.tradeIds, ...addedIds];
+            const netPnL = newlyClosed.reduce((acc, t) => acc + t.netPnL, nextDrill.netPnL);
+            const lastR = newlyClosed[0]?.rMultiple ?? nextDrill.rMultiple;
+            const entrySide = nextDrill.entrySide ?? newlyClosed[0]?.side ?? null;
+            const entryPrice = nextDrill.entryPrice ?? newlyClosed[0]?.entryPrice ?? null;
+            const entryQty = nextDrill.entryQty || newlyClosed[0]?.quantity || 0;
+            const hasMoreOpen = positions.length > 0;
+            if (!hasMoreOpen && (prevPositionsCount > 0 || newlyClosed.length > 0)) {
+              const outcome = classifyDrillOutcome(netPnL, true);
+              nextDrill = {
+                ...nextDrill,
+                entrySide,
+                entryPrice,
+                entryQty,
+                tradeIds,
+                netPnL,
+                rMultiple: lastR,
+                revealed: true,
+                debriefOpen: true,
+                outcome,
+              };
+              const record: DrillRecord = {
+                id: nextDrill.id,
+                number: nextDrill.number,
+                datasetId: nextDrill.datasetId,
+                symbol: nextDrill.symbol,
+                mode: nextDrill.mode,
+                dayKey: nextDrill.dayKey,
+                startTime: nextDrill.startTime,
+                endTime: state.baseCandles[curIdx].time,
+                outcome,
+                side: entrySide,
+                entryPrice,
+                quantity: entryQty,
+                netPnL,
+                rMultiple: lastR,
+                mfePoints: nextDrill.mfePoints,
+                maePoints: nextDrill.maePoints,
+                setupTag: nextDrill.setupTag,
+                note: nextDrill.note || undefined,
+                barsPlayed: nextDrill.barsPlayed,
+                blindUsed: nextDrill.blindMode,
+                drawings: cloneDrawings(state.drawings),
+                completedAt: Date.now(),
+              };
+              nextDrillHistory = [record, ...state.drillHistory.filter((r) => r.id !== record.id)].slice(0, 200);
+              autoDebriefPause = true;
+            } else {
+              nextDrill = { ...nextDrill, entrySide, entryPrice, entryQty, tradeIds, netPnL, rMultiple: lastR };
+            }
           }
         }
 
@@ -1180,11 +1315,13 @@ export const useTradingStore = create<TradingStore>()(
           orders,
           closedTrades,
           equityCurve,
+          activeDrill: nextDrill,
+          drillHistory: nextDrillHistory,
           replay: {
             ...state.replay,
             cursorIndex: curIdx,
             cursorTime: cutoff,
-            isPlaying: reachedEnd ? false : state.replay.isPlaying,
+            isPlaying: reachedEnd || autoDebriefPause ? false : state.replay.isPlaying,
           },
         });
 
@@ -1272,6 +1409,15 @@ export const useTradingStore = create<TradingStore>()(
             orders: res.orders,
             equityCurve: res.equityCurve,
             orderDraft: null,
+            activeDrill:
+              state.activeDrill && state.activeDrill.active && state.activeDrill.entryPrice === null
+                ? {
+                    ...state.activeDrill,
+                    entrySide: side,
+                    entryPrice: res.position.entryPrice,
+                    entryQty: qty,
+                  }
+                : state.activeDrill,
           });
           state.pushToast(
             `Opened ${side.toUpperCase()} ${qty} @ ${res.position.entryPrice.toFixed(2)}`,
@@ -1366,6 +1512,21 @@ export const useTradingStore = create<TradingStore>()(
           closedTrades: res.closedTrades,
           equityCurve: res.equityCurve,
         });
+        if (state.activeDrill && state.activeDrill.active && !state.activeDrill.debriefOpen) {
+          set((s) => ({
+            activeDrill: s.activeDrill
+              ? {
+                  ...s.activeDrill,
+                  tradeIds: [...s.activeDrill.tradeIds, res.trade.id],
+                  netPnL: s.activeDrill.netPnL + res.trade.netPnL,
+                  rMultiple: res.trade.rMultiple ?? s.activeDrill.rMultiple,
+                }
+              : null,
+          }));
+          if (marked.positions.length === 0) {
+            get().finishActiveDrill(false);
+          }
+        }
         state.pushToast(
           `Closed 50% (${closeQty}) @ ${bar.close.toFixed(2)} (${res.trade.netPnL >= 0 ? '+' : ''}${res.trade.netPnL.toFixed(2)})`,
           res.trade.netPnL >= 0 ? 'success' : 'danger'
@@ -1398,6 +1559,21 @@ export const useTradingStore = create<TradingStore>()(
           closedTrades: res.closedTrades,
           equityCurve: res.equityCurve,
         });
+        if (state.activeDrill && state.activeDrill.active && !state.activeDrill.debriefOpen) {
+          set((s) => ({
+            activeDrill: s.activeDrill
+              ? {
+                  ...s.activeDrill,
+                  tradeIds: [...s.activeDrill.tradeIds, res.trade.id],
+                  netPnL: s.activeDrill.netPnL + res.trade.netPnL,
+                  rMultiple: res.trade.rMultiple ?? s.activeDrill.rMultiple,
+                }
+              : null,
+          }));
+          if (marked.positions.length === 0) {
+            get().finishActiveDrill(false);
+          }
+        }
         state.pushToast(
           `Closed ${pos.side.toUpperCase()} @ ${bar.close.toFixed(2)} (${res.trade.netPnL >= 0 ? '+' : ''}${res.trade.netPnL.toFixed(2)})`,
           res.trade.netPnL >= 0 ? 'success' : 'danger'
@@ -1436,6 +1612,24 @@ export const useTradingStore = create<TradingStore>()(
           closedTrades,
           equityCurve,
         });
+        if (state.activeDrill && state.activeDrill.active && !state.activeDrill.debriefOpen) {
+          const prevIds = new Set(state.closedTrades.map((t) => t.id));
+          const added = closedTrades.filter((t) => !prevIds.has(t.id));
+          if (added.length > 0) {
+            const addedPnL = added.reduce((acc, t) => acc + t.netPnL, 0);
+            set((s) => ({
+              activeDrill: s.activeDrill
+                ? {
+                    ...s.activeDrill,
+                    tradeIds: [...s.activeDrill.tradeIds, ...added.map((t) => t.id)],
+                    netPnL: s.activeDrill.netPnL + addedPnL,
+                    rMultiple: added[0]?.rMultiple ?? s.activeDrill.rMultiple,
+                  }
+                : null,
+            }));
+            get().finishActiveDrill(false);
+          }
+        }
         state.pushToast(`Closed all ${state.positions.length} position(s)`, 'info');
       },
 
@@ -1479,6 +1673,313 @@ export const useTradingStore = create<TradingStore>()(
           account: { ...s.account, ...patch },
         }));
         get().pushToast('Account settings updated', 'success');
+      },
+
+      setDrillMode: (mode) =>
+        set((s) => ({
+          drillMode: mode,
+          activeDrill: s.activeDrill ? { ...s.activeDrill, mode } : null,
+        })),
+
+      setDrillBlindMode: (blind) =>
+        set((s) => ({
+          drillBlindDefault: blind,
+          activeDrill: s.activeDrill ? { ...s.activeDrill, blindMode: blind } : null,
+        })),
+
+      setDrillSetupTag: (tag) =>
+        set((s) => ({
+          activeDrill: s.activeDrill ? { ...s.activeDrill, setupTag: tag } : null,
+          drillHistory:
+            s.activeDrill && s.activeDrill.debriefOpen
+              ? s.drillHistory.map((r) => (r.id === s.activeDrill!.id ? { ...r, setupTag: tag } : r))
+              : s.drillHistory,
+        })),
+
+      setDrillNote: (note) =>
+        set((s) => ({
+          activeDrill: s.activeDrill ? { ...s.activeDrill, note } : null,
+          drillHistory:
+            s.activeDrill && s.activeDrill.debriefOpen
+              ? s.drillHistory.map((r) =>
+                  r.id === s.activeDrill!.id ? { ...r, note: note || undefined } : r
+                )
+              : s.drillHistory,
+        })),
+
+      startRandomDrill: async (options) => {
+        const state = get();
+        const mode = options?.mode ?? state.drillMode;
+        const blindMode = options?.blindMode ?? state.drillBlindDefault;
+        const datasetId = state.datasetMeta.id;
+
+        // Snapshot main chart drawings & replay ONCE when first entering Drill Mode
+        const returnState: DrillReturnState = state.drillReturnState ?? {
+          datasetId,
+          drawings: cloneDrawings(state.drawings),
+          replay: { ...state.replay, isPlaying: false, selectingCut: false },
+          timeframe: state.timeframe,
+        };
+
+        const recentDays = new Set(
+          state.drillHistory
+            .filter((r) => r.datasetId === datasetId)
+            .slice(0, 30)
+            .map((r) => r.dayKey)
+        );
+
+        let targetYear: number | undefined;
+        // For hosted NSE indices, pick a random year across ALL 2015–2026 chunks for this index
+        if (state.datasetMeta.source === 'nse' && state.nseManifest) {
+          const inst = findNseInstrumentById(state.nseManifest, datasetId);
+          if (inst && inst.years.length > 0) {
+            targetYear = pickWeightedYear(inst.years);
+            const yrIdx = inst.years.findIndex((y) => y.year === targetYear);
+            const yearsToLoad =
+              yrIdx > 0 && inst.years[yrIdx - 1].year === targetYear - 1
+                ? [targetYear - 1, targetYear]
+                : [targetYear];
+            await get().loadNseInstrument(inst.id, yearsToLoad);
+          }
+        }
+
+        const afterLoad = get();
+        if (afterLoad.baseCandles.length === 0) {
+          afterLoad.pushToast('No candles available to start a drill', 'warning');
+          return;
+        }
+
+        const idx = pickRandomDrillIndex(afterLoad.baseCandles, {
+          mode,
+          recentDayKeys: recentDays,
+          targetYear,
+          minPriorBars: 220,
+          minFutureBars: 90,
+        });
+        const bar = afterLoad.baseCandles[idx];
+        const dayKey = getIstDayKey(bar.time);
+        const drillNumber =
+          afterLoad.drillHistory.length > 0
+            ? Math.max(...afterLoad.drillHistory.map((r) => r.number)) + 1
+            : 1;
+
+        const nextDrill: ActiveDrillState = {
+          id: createId('drill'),
+          number: drillNumber,
+          active: true,
+          datasetId: afterLoad.datasetMeta.id,
+          symbol: afterLoad.datasetMeta.symbol,
+          mode,
+          blindMode,
+          revealed: !blindMode,
+          startTime: bar.time,
+          startIndex: idx,
+          dayKey,
+          startBalance: afterLoad.account.balance,
+          setupTag: null,
+          note: '',
+          entrySide: null,
+          entryPrice: null,
+          entryQty: 0,
+          mfePoints: 0,
+          maePoints: 0,
+          tradeIds: [],
+          debriefOpen: false,
+          outcome: null,
+          netPnL: 0,
+          rMultiple: null,
+          barsPlayed: 0,
+        };
+
+        drawingPast = [];
+        drawingFuture = [];
+        replayUndoStack = [];
+        const display = resampleCandles(
+          afterLoad.baseCandles,
+          afterLoad.datasetMeta.baseTimeframe,
+          afterLoad.timeframe,
+          bar.time
+        );
+
+        set((s) => ({
+          drillMode: mode,
+          drillBlindDefault: blindMode,
+          drillReturnState: returnState,
+          activeDrill: nextDrill,
+          drawings: [],
+          selectedDrawingId: null,
+          canUndoDrawing: false,
+          canRedoDrawing: false,
+          activeTool: 'cursor',
+          displayCandles: display,
+          jumpChartToken: s.jumpChartToken + 1,
+          replay: {
+            ...afterLoad.replay,
+            active: true,
+            isPlaying: false,
+            selectingCut: false,
+            cursorIndex: idx,
+            cursorTime: bar.time,
+          },
+        }));
+
+        afterLoad.pushToast(
+          blindMode
+            ? `Drill #${drillNumber} ready (Blind Mode — analyze & trade!)`
+            : `Drill #${drillNumber} jumped to ${dayKey}`,
+          'info'
+        );
+      },
+
+      revealActiveDrill: () =>
+        set((s) => ({
+          activeDrill: s.activeDrill ? { ...s.activeDrill, revealed: true } : null,
+        })),
+
+      finishActiveDrill: (skipped = false) => {
+        const state = get();
+        const drill = state.activeDrill;
+        if (!drill || drill.debriefOpen) return;
+        const traded = !skipped && (drill.tradeIds.length > 0 || drill.entryPrice !== null);
+        const outcome = classifyDrillOutcome(drill.netPnL, traded);
+        const curBar = state.baseCandles[state.replay.cursorIndex];
+        const endTime = curBar?.time ?? drill.startTime;
+
+        const record: DrillRecord = {
+          id: drill.id,
+          number: drill.number,
+          datasetId: drill.datasetId,
+          symbol: drill.symbol,
+          mode: drill.mode,
+          dayKey: drill.dayKey,
+          startTime: drill.startTime,
+          endTime,
+          outcome,
+          side: drill.entrySide,
+          entryPrice: drill.entryPrice,
+          quantity: drill.entryQty,
+          netPnL: drill.netPnL,
+          rMultiple: drill.rMultiple,
+          mfePoints: drill.mfePoints,
+          maePoints: drill.maePoints,
+          setupTag: drill.setupTag,
+          note: drill.note || undefined,
+          barsPlayed: drill.barsPlayed,
+          blindUsed: drill.blindMode,
+          drawings: cloneDrawings(state.drawings),
+          completedAt: Date.now(),
+        };
+
+        set({
+          activeDrill: {
+            ...drill,
+            revealed: true,
+            debriefOpen: true,
+            outcome,
+          },
+          drillHistory: [record, ...state.drillHistory.filter((r) => r.id !== record.id)].slice(0, 200),
+          replay: { ...state.replay, isPlaying: false },
+        });
+      },
+
+      reviewDrillRecord: async (recordId) => {
+        const state = get();
+        const rec = state.drillHistory.find((r) => r.id === recordId);
+        if (!rec) return;
+
+        if (rec.datasetId.startsWith('nse_') && state.nseManifest) {
+          const inst = findNseInstrumentById(state.nseManifest, rec.datasetId);
+          if (inst) {
+            const yr = Number(rec.dayKey.slice(0, 4));
+            const yrIdx = inst.years.findIndex((y) => y.year === yr);
+            const years =
+              yrIdx > 0 && inst.years[yrIdx - 1].year === yr - 1 ? [yr - 1, yr] : [yr];
+            await get().loadNseInstrument(inst.id, years);
+          }
+        }
+
+        const after = get();
+        const idx = Math.max(0, findLastIndexAtOrBefore(after.baseCandles, rec.startTime));
+        const cutoff = after.baseCandles[idx]?.time ?? rec.startTime;
+        const display = resampleCandles(
+          after.baseCandles,
+          after.datasetMeta.baseTimeframe,
+          after.timeframe,
+          cutoff
+        );
+        set((s) => ({
+          drawings: cloneDrawings(rec.drawings),
+          selectedDrawingId: null,
+          displayCandles: display,
+          jumpChartToken: s.jumpChartToken + 1,
+          activeDrill: {
+            id: rec.id,
+            number: rec.number,
+            active: true,
+            datasetId: rec.datasetId,
+            symbol: rec.symbol,
+            mode: rec.mode,
+            blindMode: false,
+            revealed: true,
+            startTime: rec.startTime,
+            startIndex: idx,
+            dayKey: rec.dayKey,
+            startBalance: s.account.balance,
+            setupTag: rec.setupTag,
+            note: rec.note ?? '',
+            entrySide: rec.side,
+            entryPrice: rec.entryPrice,
+            entryQty: rec.quantity,
+            mfePoints: rec.mfePoints,
+            maePoints: rec.maePoints,
+            tradeIds: [],
+            debriefOpen: true,
+            outcome: rec.outcome,
+            netPnL: rec.netPnL,
+            rMultiple: rec.rMultiple,
+            barsPlayed: rec.barsPlayed,
+          },
+          replay: {
+            ...after.replay,
+            active: true,
+            isPlaying: false,
+            selectingCut: false,
+            cursorIndex: idx,
+            cursorTime: cutoff,
+          },
+        }));
+      },
+
+      exitDrillMode: () => {
+        const state = get();
+        const ret = state.drillReturnState;
+        if (ret && ret.datasetId === state.datasetMeta.id) {
+          const restoredReplay = restoreReplayForCandles(ret.replay, state.baseCandles);
+          const cutoff = restoredReplay.active ? restoredReplay.cursorTime : null;
+          set((s) => ({
+            activeDrill: null,
+            drillReturnState: null,
+            drawings: ret.drawings,
+            selectedDrawingId: null,
+            timeframe: ret.timeframe,
+            displayCandles: resampleCandles(
+              state.baseCandles,
+              state.datasetMeta.baseTimeframe,
+              ret.timeframe,
+              cutoff
+            ),
+            replay: restoredReplay,
+            jumpChartToken: s.jumpChartToken + 1,
+          }));
+        } else {
+          set({ activeDrill: null, drillReturnState: null });
+        }
+        state.pushToast('Exited Drill Mode (main drawings restored)', 'info');
+      },
+
+      clearDrillHistory: () => {
+        set({ drillHistory: [] });
+        get().pushToast('Cleared drill history', 'info');
       },
 
       setBottomDrawerOpen: (open) => set({ bottomDrawerOpen: open }),
@@ -1603,6 +2104,9 @@ export const useTradingStore = create<TradingStore>()(
         equityCurve: state.equityCurve,
         datasetWorkspaces: state.datasetWorkspaces,
         legacyAlignmentWarning: state.legacyAlignmentWarning,
+        drillMode: state.drillMode,
+        drillBlindDefault: state.drillBlindDefault,
+        drillHistory: state.drillHistory,
         replay: {
           ...state.replay,
           isPlaying: false,

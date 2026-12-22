@@ -5,6 +5,7 @@ import {
   Clock,
   Cloud,
   CloudOff,
+  Dices,
   PanelBottom,
   PanelRight,
   RefreshCw,
@@ -36,6 +37,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const nseManifest = useTradingStore((s) => s.nseManifest);
   const nseLoading = useTradingStore((s) => s.nseLoading);
   const loadNseInstrument = useTradingStore((s) => s.loadNseInstrument);
+  const startRandomDrill = useTradingStore((s) => s.startRandomDrill);
+  const activeDrill = useTradingStore((s) => s.activeDrill);
   const timeframe = useTradingStore((s) => s.timeframe);
   const setTimeframe = useTradingStore((s) => s.setTimeframe);
   const timezone = useTradingStore((s) => s.timezone);
@@ -325,8 +328,21 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             ))}
           </div>
 
-          {/* Desktop Replay & Go to Date */}
+          {/* Desktop Replay, Random Drill & Go to Date */}
           <div className="hidden md:flex pl-1.5 border-l border-[#2a2e39] items-center gap-1">
+            <button
+              onClick={() => void startRandomDrill()}
+              title="Jump to a random day/minute on the current index to practice Price Action"
+              className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-medium transition-colors ${
+                activeDrill?.active
+                  ? 'bg-[#7e57c2]/25 border-[#a78bfa]/60 text-[#e9d5ff]'
+                  : 'bg-[#7e57c2]/12 hover:bg-[#7e57c2]/25 border-[#7e57c2]/40 text-[#c4b5fd]'
+              }`}
+            >
+              <Dices className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Random Drill</span>
+            </button>
+
             <button
               onClick={() => setGoToDateOpen(true)}
               title="Jump to any past date & start Replay"
@@ -362,8 +378,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           </div>
         </div>
 
-        {/* Mobile Right Quick Actions (Cloud + Go to Date + Settings) */}
+        {/* Mobile Right Quick Actions (Random Drill + Cloud + Go to Date + Settings) */}
         <div className="flex md:hidden items-center gap-1 shrink-0">
+          <button
+            onClick={() => void startRandomDrill()}
+            title="Random PA Drill"
+            className={`p-1.5 rounded border ${
+              activeDrill?.active
+                ? 'bg-[#7e57c2]/25 border-[#a78bfa]/60 text-[#e9d5ff]'
+                : 'bg-[#131722] border-[#2a2e39] text-[#c4b5fd]'
+            }`}
+          >
+            <Dices className="w-3.5 h-3.5" />
+          </button>
+
           <button
             onClick={() => setGoToDateOpen(true)}
             title="Go to past date"
