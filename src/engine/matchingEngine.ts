@@ -29,9 +29,65 @@ export function computeRMultiple(
   return netPnL / totalRisk;
 }
 
+export interface RiskSizingResult {
+  lots: number;
+  quantity: number;
+  targetRiskAmount: number;
+  actualRiskAmount: number;
+  actualRiskPct: number;
+  minLotRiskAmount: number;
+  exceedsRisk: boolean;
+}
+
+/**
+ * Exact lot-aware risk sizing calculator.
+ * Never silently allocates more than the requested risk % — if even 1 lot exceeds
+ * the user's risk budget, `recommendedLots` (`lots`) is 0 and `exceedsRisk` is true.
+ */
+export function calculateRiskSizing(
+  balance: number,
+  riskPercent: number,
+  entryPrice: number,
+  stopLoss: number | null,
+  lotSize = 1
+): RiskSizingResult {
+  const safeLot = Math.max(1, Math.round(lotSize));
+  const targetRiskAmount = balance > 0 && riskPercent > 0 ? balance * (riskPercent / 100) : 0;
+  const dist = stopLoss !== null ? Math.abs(entryPrice - stopLoss) : 0;
+  const minLotRiskAmount = dist * safeLot;
+
+  if (stopLoss === null || !Number.isFinite(dist) || dist <= 1e-6 || targetRiskAmount <= 0) {
+    return {
+      lots: 0,
+      quantity: 0,
+      targetRiskAmount,
+      actualRiskAmount: 0,
+      actualRiskPct: 0,
+      minLotRiskAmount,
+      exceedsRisk: false,
+    };
+  }
+
+  const rawUnits = Math.floor(targetRiskAmount / dist);
+  const lots = Math.floor(rawUnits / safeLot);
+  const quantity = lots * safeLot;
+  const actualRiskAmount = quantity * dist;
+  const actualRiskPct = balance > 0 ? (actualRiskAmount / balance) * 100 : 0;
+
+  return {
+    lots,
+    quantity,
+    targetRiskAmount,
+    actualRiskAmount,
+    actualRiskPct,
+    minLotRiskAmount,
+    exceedsRisk: lots < 1,
+  };
+}
+
 /**
  * Compute position quantity from fixed risk % of account balance and SL distance.
- * When `lotSize > 1` (F&O derivatives), rounds down to the nearest valid lot multiple (min 1 lot).
+ * Rounds strictly DOWN to the nearest valid lot multiple (returns 0 if even 1 lot exceeds risk).
  */
 export function calculateRiskQuantity(
   balance: number,
@@ -40,15 +96,7 @@ export function calculateRiskQuantity(
   stopLoss: number | null,
   lotSize = 1
 ): number {
-  const safeLot = Math.max(1, Math.round(lotSize));
-  if (stopLoss === null || riskPercent <= 0 || balance <= 0) return safeLot;
-  const dist = Math.abs(entryPrice - stopLoss);
-  if (dist <= 1e-6) return safeLot;
-  const riskAmount = balance * (riskPercent / 100);
-  const rawQty = Math.floor(riskAmount / dist);
-  if (safeLot <= 1) return Math.max(1, rawQty);
-  const lots = Math.max(1, Math.floor(rawQty / safeLot));
-  return lots * safeLot;
+  return calculateRiskSizing(balance, riskPercent, entryPrice, stopLoss, lotSize).quantity;
 }
 
 /**

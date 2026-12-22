@@ -36,9 +36,9 @@ IST = timezone(timedelta(hours=5, minutes=30))
 MAGIC = b"PAN1"
 
 INDEX_META = {
-    "NIFTY 50":          ("NIFTY 50",      "Broad",    75),
+    "NIFTY 50":          ("NIFTY 50",      "Broad",    65),
     "NIFTY BANK":        ("BANKNIFTY",     "Sectoral", 30),
-    "NIFTY FIN SERVICE": ("FINNIFTY",      "Sectoral", 1),
+    "NIFTY FIN SERVICE": ("FINNIFTY",      "Sectoral", 60),
     "NIFTY IT":          ("NIFTY IT",      "Sectoral", 1),
     "NIFTY AUTO":        ("NIFTY AUTO",    "Sectoral", 1),
     "NIFTY FMCG":        ("NIFTY FMCG",    "Sectoral", 1),

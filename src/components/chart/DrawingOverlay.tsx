@@ -198,7 +198,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       c2d: CanvasRenderingContext2D,
       ctx: ChartCoordContext,
       d: DrawingObject,
-      isSelected: boolean
+      isSelected: boolean,
+      isHovered = false
     ) => {
       if (d.hidden) return;
       const state = useTradingStore.getState();
@@ -332,8 +333,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           c2d.fillStyle = hexToRgba(d.fillColor, d.fillOpacity);
           c2d.fillRect(left, top, rw, rh);
 
-          c2d.strokeStyle = hexToRgba(d.borderColor, isSelected ? 1 : 0.85);
-          c2d.lineWidth = isSelected ? d.borderWidth + 0.6 : d.borderWidth;
+          c2d.strokeStyle = hexToRgba(d.borderColor, isSelected || isHovered ? 1 : 0.85);
+          c2d.lineWidth = isSelected ? Math.max(1.5, d.borderWidth + 0.5) : d.borderWidth;
           c2d.strokeRect(left + 0.5, top + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
 
           if (rh >= 16) {
@@ -377,6 +378,39 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
                   ? bottom - 6
                   : top + 6;
             c2d.fillText(d.label, lx, ly);
+          }
+
+          // When hovering, dragging, or selecting a rectangle, show exact marked top/bottom prices + zone height
+          if (isHovered || isSelected) {
+            const topPrice = Math.max(d.start.price, d.end.price);
+            const botPrice = Math.min(d.start.price, d.end.price);
+            const spanPts = topPrice - botPrice;
+            const spanText = `${topPrice.toFixed(precision)} – ${botPrice.toFixed(precision)} (Δ ${spanPts.toFixed(precision)})`;
+            c2d.font = '600 10px "JetBrains Mono", monospace';
+            const tw = c2d.measureText(spanText).width;
+            const badgeW = tw + 10;
+            const badgeH = 16;
+            const bx = Math.max(4, Math.min(plotW - badgeW - 4, left + 4));
+            const by = top >= badgeH + 6 ? top - badgeH - 3 : Math.min(plotH - badgeH - 3, bottom + 3);
+            c2d.fillStyle = 'rgba(19, 23, 34, 0.92)';
+            c2d.strokeStyle = d.borderColor;
+            c2d.lineWidth = 1;
+            c2d.beginPath();
+            c2d.roundRect(bx, by, badgeW, badgeH, 3);
+            c2d.fill();
+            c2d.stroke();
+            c2d.fillStyle = '#f1f5f9';
+            c2d.textAlign = 'left';
+            c2d.textBaseline = 'middle';
+            c2d.fillText(spanText, bx + 5, by + badgeH / 2 + 0.5);
+
+            c2d.restore();
+            drawPricePill(c2d, ctx, top, topPrice, d.borderColor, precision);
+            if (Math.abs(bottom - top) >= 16) {
+              drawPricePill(c2d, ctx, bottom, botPrice, d.borderColor, precision);
+            }
+            if (isSelected && !d.locked) drawHandles(c2d, ctx, d);
+            return;
           }
           break;
         }
@@ -449,7 +483,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           const metrics = computePositionBoxMetrics(
             d,
             state.account.balance,
-            state.account.defaultRiskPercent
+            state.account.defaultRiskPercent,
+            state.datasetMeta.lotSize ?? 1
           );
 
           c2d.fillStyle = 'rgba(38, 166, 154, 0.22)';
@@ -616,8 +651,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
 
     // 1. Committed drawings
     if (!state.hideAllDrawings) {
+      const hoverPt = hoverRef.current;
       for (const d of state.drawings) {
-        renderDrawingObject(c2d, coordCtx, d, d.id === state.selectedDrawingId);
+        const isHovered =
+          hoverPt !== null &&
+          d.type === 'rectangle' &&
+          hitTestDrawing(coordCtx, d, hoverPt.x, hoverPt.y, false);
+        renderDrawingObject(c2d, coordCtx, d, d.id === state.selectedDrawingId, isHovered);
       }
     }
 
@@ -1097,7 +1137,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
       }
 
       if (!insidePlot) {
+        hoverRef.current = null;
         setCursorStyle('default');
+        scheduleRender();
         return;
       }
       if (state.replay.selectingCut) {
@@ -1125,6 +1167,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({ chart, series, w
           .reverse()
           .find((d) => hitTestDrawing(coordCtx, d, x, y, false));
         setCursorStyle(hit ? (hit.locked ? 'not-allowed' : 'move') : 'default');
+        scheduleRender();
       } else {
         setCursorStyle('default');
       }

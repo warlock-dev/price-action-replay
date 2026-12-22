@@ -679,6 +679,7 @@ export const useTradingStore = create<TradingStore>()(
             set({
               datasetMeta: {
                 ...state.datasetMeta,
+                lotSize: inst.lotSize,
                 barCount: candles.length,
                 startTime: candles[0]?.time ?? inst.startTime,
                 endTime: candles[candles.length - 1]?.time ?? inst.endTime,

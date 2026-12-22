@@ -573,21 +573,22 @@ export interface PositionBoxMetrics {
 export function computePositionBoxMetrics(
   d: PositionBoxDrawing,
   accountBalance: number,
-  defaultRiskPercent: number
+  defaultRiskPercent: number,
+  lotSize = 1
 ): PositionBoxMetrics {
   const isLong = d.type === 'longPosition';
   const riskPoints = Math.abs(d.entry.price - d.stopLoss);
   const rewardPoints = Math.abs(d.takeProfit - d.entry.price);
   const rr = riskPoints > 1e-6 ? rewardPoints / riskPoints : 0;
-  const qty =
-    d.quantity > 0
-      ? d.quantity
-      : calculateRiskQuantity(
-          accountBalance,
-          d.accountRiskPercent ?? defaultRiskPercent,
-          d.entry.price,
-          d.stopLoss
-        );
+  const safeLot = Math.max(1, Math.round(lotSize));
+  const sizedQty = calculateRiskQuantity(
+    accountBalance,
+    d.accountRiskPercent ?? defaultRiskPercent,
+    d.entry.price,
+    d.stopLoss,
+    safeLot
+  );
+  const qty = d.quantity > 0 ? d.quantity : sizedQty > 0 ? sizedQty : safeLot;
   return {
     side: isLong ? 'buy' : 'sell',
     entry: d.entry.price,

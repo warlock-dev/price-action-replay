@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Calculator, ShieldAlert } from 'lucide-react';
 import { useTradingStore } from '../../store/useTradingStore';
 import { OrderSide, OrderType } from '../../types/trading';
-import { calculateRiskQuantity } from '../../engine/matchingEngine';
+import { calculateRiskSizing } from '../../engine/matchingEngine';
 import { formatMoney, formatPrice, formatRatio } from '../../utils/format';
 
 export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: () => void }> = ({
@@ -31,15 +31,17 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
   const [stopLoss, setStopLoss] = useState<string>('');
   const [takeProfit, setTakeProfit] = useState<string>('');
   const [riskPct, setRiskPct] = useState<string>(String(account.defaultRiskPercent));
-  const [quantity, setQuantity] = useState<string>(String(lotSize));
+  const [lotsInput, setLotsInput] = useState<string>('1');
+  const [sizeHint, setSizeHint] = useState<string | null>(null);
   const [note, setNote] = useState<string>('');
 
-  // Snap default quantity & clear stale prices when switching instruments
+  // Reset to 1 lot & clear stale prices when switching instruments
   useEffect(() => {
-    setQuantity(String(lotSize));
+    setLotsInput('1');
     setLimitPrice('');
     setStopLoss('');
     setTakeProfit('');
+    setSizeHint(null);
   }, [lotSize, datasetId]);
 
   // Keep synced when "Place Order from Box" populates a draft
@@ -50,10 +52,14 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
     setLimitPrice(orderDraft.limitPrice.toFixed(precision));
     setStopLoss(orderDraft.stopLoss !== null ? orderDraft.stopLoss.toFixed(precision) : '');
     setTakeProfit(orderDraft.takeProfit !== null ? orderDraft.takeProfit.toFixed(precision) : '');
-    if (orderDraft.quantity) setQuantity(String(orderDraft.quantity));
+    if (orderDraft.quantity) {
+      const lots = lotSize > 1 ? Math.max(1, Math.round(orderDraft.quantity / lotSize)) : Math.max(1, Math.round(orderDraft.quantity));
+      setLotsInput(String(lots));
+    }
     if (orderDraft.sourceLabel) setNote(orderDraft.sourceLabel);
+    setSizeHint(null);
     setOrderDraft(null);
-  }, [orderDraft, precision, setOrderDraft]);
+  }, [orderDraft, precision, lotSize, setOrderDraft]);
 
   useEffect(() => {
     setRiskPct(String(account.defaultRiskPercent));
@@ -65,7 +71,12 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
     orderType === 'market' ? currentClose : Number(limitPrice) || currentClose;
   const slNum = stopLoss.trim() !== '' && Number.isFinite(Number(stopLoss)) ? Number(stopLoss) : null;
   const tpNum = takeProfit.trim() !== '' && Number.isFinite(Number(takeProfit)) ? Number(takeProfit) : null;
-  const qtyNum = Math.max(1, Math.round(Number(quantity) || 1));
+  const isLotInstrument = lotSize > 1;
+  const lotsNum = Math.max(1, Math.round(Number(lotsInput) || 1));
+  const qtyNum = isLotInstrument ? lotsNum * lotSize : lotsNum;
+
+  const targetRiskPct = Math.max(0.05, Number(riskPct) || account.defaultRiskPercent);
+  const sizing = calculateRiskSizing(account.balance, targetRiskPct, entryRef, slNum, lotSize);
 
   const riskDist = slNum !== null ? Math.abs(entryRef - slNum) : 0;
   const rewardDist = tpNum !== null ? Math.abs(tpNum - entryRef) : 0;
@@ -73,12 +84,21 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
   const riskAmount = riskDist * qtyNum;
   const rewardAmount = rewardDist * qtyNum;
   const riskOfBalancePct = account.balance > 0 ? (riskAmount / account.balance) * 100 : 0;
+  const overRiskLimit = slNum !== null && riskAmount > sizing.targetRiskAmount + 0.5;
 
   const handleAutoSize = () => {
-    const pct = Number(riskPct) || account.defaultRiskPercent;
-    if (slNum === null) return;
-    const autoQty = calculateRiskQuantity(account.balance, pct, entryRef, slNum, lotSize);
-    setQuantity(String(autoQty));
+    if (slNum === null) {
+      setSizeHint('Enter a Stop Loss price first to calculate lot size.');
+      return;
+    }
+    if (sizing.exceedsRisk) {
+      setSizeHint(
+        `1 lot (${lotSize}) risks ${formatMoney(sizing.minLotRiskAmount, account.currency, { decimals: 0 })} (${((sizing.minLotRiskAmount / Math.max(1, account.balance)) * 100).toFixed(2)}%), above your ${targetRiskPct}% limit (${formatMoney(sizing.targetRiskAmount, account.currency, { decimals: 0 })}). Widen balance, raise Risk %, or tighten SL.`
+      );
+      return;
+    }
+    setLotsInput(String(isLotInstrument ? sizing.lots : sizing.quantity));
+    setSizeHint(null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -97,6 +117,8 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
 
   const slInvalid =
     slNum !== null && ((side === 'buy' && slNum >= entryRef) || (side === 'sell' && slNum <= entryRef));
+  const tpInvalid =
+    tpNum !== null && ((side === 'buy' && tpNum <= entryRef) || (side === 'sell' && tpNum >= entryRef));
 
   return (
     <>
@@ -276,33 +298,41 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
             </div>
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] text-[#9ca3af]">Qty</label>
-                {lotSize > 1 && (
+                <label className="text-[11px] text-[#9ca3af]">
+                  {isLotInstrument ? 'Lots' : 'Qty'}
+                </label>
+                {isLotInstrument && (
                   <span className="text-[9.5px] font-mono text-[#787b86]">
-                    Lot {lotSize}
+                    = {qtyNum} ({lotSize}/lot)
                   </span>
                 )}
               </div>
               <input
                 type="number"
                 min="1"
-                step={lotSize > 1 ? lotSize : 1}
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
+                step="1"
+                value={lotsInput}
+                onChange={(e) => {
+                  setLotsInput(e.target.value);
+                  setSizeHint(null);
+                }}
                 className="w-full px-2.5 py-1.5 rounded bg-[#131722] border border-[#2a2e39] focus:border-[#2962ff] font-mono text-[12px] text-[#e2e8f0] outline-none tabular-nums"
               />
             </div>
           </div>
 
-          {lotSize > 1 && (
+          {isLotInstrument && (
             <div className="flex items-center justify-between gap-1">
               {[1, 2, 5, 10].map((lots) => (
                 <button
                   key={lots}
                   type="button"
-                  onClick={() => setQuantity(String(lots * lotSize))}
+                  onClick={() => {
+                    setLotsInput(String(lots));
+                    setSizeHint(null);
+                  }}
                   className={`flex-1 py-0.5 rounded text-[10px] font-mono border transition-colors ${
-                    qtyNum === lots * lotSize
+                    lotsNum === lots
                       ? 'bg-[#2962ff]/20 border-[#2962ff]/60 text-[#60a5fa]'
                       : 'bg-[#131722] border-[#2a2e39] text-[#9ca3af] hover:text-[#e2e8f0]'
                   }`}
@@ -310,6 +340,13 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
                   {lots}L
                 </button>
               ))}
+            </div>
+          )}
+
+          {sizeHint && (
+            <div className="flex items-start gap-1.5 text-[10px] text-[#fcd34d] bg-[#f59e0b]/10 border border-[#f59e0b]/35 rounded px-2 py-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{sizeHint}</span>
             </div>
           )}
         </div>
@@ -346,6 +383,18 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
           <div className="flex items-center gap-1.5 text-[10.5px] text-[#f87171] bg-[#ef5350]/10 border border-[#ef5350]/30 rounded px-2 py-1">
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
             <span>SL must be {side === 'buy' ? 'below' : 'above'} entry price</span>
+          </div>
+        )}
+        {tpInvalid && (
+          <div className="flex items-center gap-1.5 text-[10.5px] text-[#f87171] bg-[#ef5350]/10 border border-[#ef5350]/30 rounded px-2 py-1">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            <span>TP must be {side === 'buy' ? 'above' : 'below'} entry price</span>
+          </div>
+        )}
+        {overRiskLimit && !slInvalid && !sizeHint && (
+          <div className="flex items-center gap-1.5 text-[10px] text-[#fcd34d] bg-[#f59e0b]/10 border border-[#f59e0b]/35 rounded px-2 py-1">
+            <ShieldAlert className="w-3 h-3 shrink-0" />
+            <span>Exceeds your {targetRiskPct}% risk limit ({formatMoney(sizing.targetRiskAmount, account.currency, { decimals: 0 })})</span>
           </div>
         )}
 
@@ -386,14 +435,15 @@ export const OrderTicketPanel: React.FC<{ mobileOpen?: boolean; onMobileClose?: 
         {/* Primary Submit Button */}
         <button
           type="submit"
-          disabled={slInvalid}
+          disabled={slInvalid || tpInvalid}
           className={`w-full py-2.5 rounded font-semibold text-[12px] text-white shadow transition-colors disabled:opacity-40 ${
             side === 'buy'
               ? 'bg-[#26a69a] hover:bg-[#2bbd9e]'
               : 'bg-[#ef5350] hover:bg-[#f7525f]'
           }`}
         >
-          {side === 'buy' ? 'Buy' : 'Sell'} {qtyNum} @{' '}
+          {side === 'buy' ? 'Buy' : 'Sell'}{' '}
+          {isLotInstrument ? `${lotsNum}L (${qtyNum})` : qtyNum} @{' '}
           {orderType === 'market' ? 'Market' : formatPrice(entryRef, precision)}
         </button>
 

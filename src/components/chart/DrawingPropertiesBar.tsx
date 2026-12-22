@@ -37,6 +37,7 @@ export const DrawingPropertiesBar: React.FC = () => {
   const updateDrawing = useTradingStore((s) => s.updateDrawing);
   const deleteDrawing = useTradingStore((s) => s.deleteDrawing);
   const account = useTradingStore((s) => s.account);
+  const lotSize = useTradingStore((s) => s.datasetMeta.lotSize ?? 1);
   const baseCandles = useTradingStore((s) => s.baseCandles);
   const replay = useTradingStore((s) => s.replay);
   const setOrderDraft = useTradingStore((s) => s.setOrderDraft);
@@ -50,7 +51,7 @@ export const DrawingPropertiesBar: React.FC = () => {
   const update = (patch: Partial<DrawingObject>) => updateDrawing(drawing.id, patch, true);
 
   const handlePlaceOrderFromBox = (box: PositionBoxDrawing) => {
-    const metrics = computePositionBoxMetrics(box, account.balance, account.defaultRiskPercent);
+    const metrics = computePositionBoxMetrics(box, account.balance, account.defaultRiskPercent, lotSize);
     const bar = baseCandles[replay.active ? replay.cursorIndex : baseCandles.length - 1];
     const currentClose = bar?.close ?? metrics.entry;
     const isNearMarket = Math.abs(metrics.entry - currentClose) <= Math.max(0.5, currentClose * 0.00025);
@@ -126,6 +127,21 @@ export const DrawingPropertiesBar: React.FC = () => {
               className="w-14 h-1 accent-[#2962ff] cursor-pointer"
             />
           </div>
+
+          <select
+            title="Rectangle Border Width (px)"
+            value={drawing.borderWidth}
+            onChange={(e) =>
+              update({ borderWidth: Number(e.target.value) } as Partial<RectangleDrawing>)
+            }
+            className="bg-[#131722] border border-[#2a2e39] rounded px-1 py-0.5 text-[10px] font-mono text-[#d1d4dc] outline-none"
+          >
+            <option value={1}>1px</option>
+            <option value={2}>2px</option>
+            <option value={3}>3px</option>
+            <option value={4}>4px</option>
+            <option value={5}>5px</option>
+          </select>
 
           <input
             type="text"

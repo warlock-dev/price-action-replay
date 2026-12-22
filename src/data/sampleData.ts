@@ -28,7 +28,7 @@ export interface DemoInstrumentDef {
 }
 
 export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
-  // --- NIFTY 50 (NSE, Lot 75 — revised in Phase 2 to 65 per NSE circular) ---
+  // --- NIFTY 50 (NSE Circular NSE/FAOP/70616: Lot 65 effective Jan 2026 expiries) ---
   {
     id: 'demo_nifty50_1m_6m_v1',
     symbol: 'NIFTY50',
@@ -36,7 +36,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     group: 'NIFTY',
     exchange: 'NSE',
     contractType: 'futures',
-    lotSize: 75,
+    lotSize: 65,
     seed: 20261221,
     startPrice: 23150.0,
     sigma1m: 4.9,
@@ -52,7 +52,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     group: 'NIFTY',
     exchange: 'NSE',
     contractType: 'call',
-    lotSize: 75,
+    lotSize: 65,
     seed: 20261221,
     startPrice: 185,
     sigma1m: 4.9,
@@ -73,7 +73,7 @@ export const DEMO_INSTRUMENTS: DemoInstrumentDef[] = [
     group: 'NIFTY',
     exchange: 'NSE',
     contractType: 'put',
-    lotSize: 75,
+    lotSize: 65,
     seed: 20261221,
     startPrice: 178,
     sigma1m: 4.9,
