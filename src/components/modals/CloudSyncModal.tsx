@@ -194,6 +194,12 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       const resolvedTargetId = LEGACY_DEMO_ID_MAP[rawTargetId] ?? rawTargetId;
       if (
         overrideChartId &&
+        resolvedTargetId.startsWith('nse_') &&
+        resolvedTargetId !== store.datasetMeta.id
+      ) {
+        await store.loadNseInstrument(resolvedTargetId);
+      } else if (
+        overrideChartId &&
         DEMO_INSTRUMENT_IDS.has(resolvedTargetId) &&
         resolvedTargetId !== store.datasetMeta.id
       ) {

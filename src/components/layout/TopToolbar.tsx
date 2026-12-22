@@ -17,6 +17,7 @@ import { User } from 'firebase/auth';
 import { useTradingStore } from '../../store/useTradingStore';
 import { getAvailableTimeframes } from '../../data/resampler';
 import { DEMO_INSTRUMENTS } from '../../data/sampleData';
+import { formatBytesCompact } from '../../data/nseArchive';
 import { formatMoney, getLocalTimezoneLabel } from '../../utils/format';
 
 interface TopToolbarProps {
@@ -32,6 +33,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
 }) => {
   const datasetMeta = useTradingStore((s) => s.datasetMeta);
   const switchDemoInstrument = useTradingStore((s) => s.switchDemoInstrument);
+  const nseManifest = useTradingStore((s) => s.nseManifest);
+  const nseLoading = useTradingStore((s) => s.nseLoading);
+  const loadNseInstrument = useTradingStore((s) => s.loadNseInstrument);
   const timeframe = useTradingStore((s) => s.timeframe);
   const setTimeframe = useTradingStore((s) => s.setTimeframe);
   const timezone = useTradingStore((s) => s.timezone);
@@ -67,6 +71,17 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   const localTzLabel = getLocalTimezoneLabel();
   const netDelta = account.equity - account.startingBalance;
   const groups: Array<'NIFTY' | 'BANKNIFTY' | 'SENSEX'> = ['NIFTY', 'BANKNIFTY', 'SENSEX'];
+  const nseCategories: Array<'Broad' | 'Sectoral' | 'Thematic' | 'Bond'> = [
+    'Broad',
+    'Sectoral',
+    'Thematic',
+    'Bond',
+  ];
+  const activeNseInst =
+    datasetMeta.source === 'nse' && nseManifest
+      ? nseManifest.instruments.find((i) => i.id === datasetMeta.id) ?? null
+      : null;
+  const loadedYearsSet = new Set(datasetMeta.loadedYears ?? []);
 
   return (
     <header className="shrink-0 bg-[#1e222d] border-b border-[#2a2e39] z-30 flex flex-col md:flex-row md:h-11 md:items-center md:justify-between md:px-2.5 md:gap-2">
@@ -102,9 +117,112 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             </button>
 
             {symOpen && (
-              <div className="fixed md:absolute top-12 md:top-9 left-2 right-2 md:left-0 md:right-auto md:w-72 bg-[#1e222d] border border-[#363c4e] rounded-lg shadow-2xl p-1.5 z-50 max-h-[72vh] overflow-y-auto">
+              <div className="fixed md:absolute top-12 md:top-9 left-2 right-2 md:left-0 md:right-auto md:w-80 bg-[#1e222d] border border-[#363c4e] rounded-lg shadow-2xl p-1.5 z-50 max-h-[75vh] overflow-y-auto">
+                {/* Active Real NSE Instrument Year Loader */}
+                {activeNseInst && (
+                  <div className="mb-2 p-2 rounded bg-[#131722] border border-[#2a2e39] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#26a69a]">
+                        {activeNseInst.symbol} Years ({activeNseInst.startDate.slice(0, 4)}–{activeNseInst.endDate.slice(0, 4)})
+                      </span>
+                      <button
+                        onClick={() => {
+                          loadNseInstrument(
+                            activeNseInst.id,
+                            activeNseInst.years.map((y) => y.year)
+                          );
+                          setSymOpen(false);
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-[#26a69a]/20 hover:bg-[#26a69a]/35 text-[#5eead4] text-[9.5px] font-mono font-semibold"
+                      >
+                        Load All ({formatBytesCompact(activeNseInst.totalBytes)})
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {activeNseInst.years.map((y) => {
+                        const isLoaded = loadedYearsSet.has(y.year);
+                        return (
+                          <button
+                            key={y.year}
+                            onClick={() => {
+                              const nextYears = isLoaded
+                                ? datasetMeta.loadedYears && datasetMeta.loadedYears.length > 1
+                                  ? datasetMeta.loadedYears.filter((yr) => yr !== y.year)
+                                  : [y.year]
+                                : [...(datasetMeta.loadedYears ?? []), y.year];
+                              loadNseInstrument(activeNseInst.id, nextYears);
+                              setSymOpen(false);
+                            }}
+                            title={`${y.year}: ${y.bars.toLocaleString()} 1m bars (${formatBytesCompact(y.bytes)})`}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border transition-colors ${
+                              isLoaded
+                                ? 'bg-[#2962ff]/25 border-[#2962ff]/60 text-white font-semibold'
+                                : 'bg-[#1e222d] border-[#2a2e39] text-[#9ca3af] hover:text-white hover:border-[#4c5265]'
+                            }`}
+                          >
+                            {y.year}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Real Hosted NSE Historical Archive (All 21 Indices) */}
+                {nseManifest && nseManifest.instruments.length > 0 && (
+                  <div className="mb-2">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#26a69a]">
+                      Real NSE Indices (2015–2026 • 1m)
+                    </div>
+                    {nseCategories.map((cat) => {
+                      const items = nseManifest.instruments.filter((i) => i.category === cat);
+                      if (items.length === 0) return null;
+                      return (
+                        <div key={cat} className="mt-1">
+                          <div className="px-2 py-0.5 text-[10px] font-mono text-[#26a69a]/90 bg-[#131722]/70 rounded">
+                            {cat}
+                          </div>
+                          <div className="mt-0.5 space-y-0.5">
+                            {items.map((inst) => {
+                              const active = inst.id === datasetMeta.id;
+                              return (
+                                <button
+                                  key={inst.id}
+                                  onClick={() => {
+                                    loadNseInstrument(inst.id);
+                                    setSymOpen(false);
+                                  }}
+                                  className={`w-full px-2 py-1.5 rounded flex items-center justify-between text-left transition-colors ${
+                                    active
+                                      ? 'bg-[#26a69a]/20 text-white'
+                                      : 'hover:bg-[#252936] text-[#d1d4dc]'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="px-1 py-0.2 rounded text-[8.5px] font-mono font-semibold bg-[#26a69a]/20 text-[#5eead4]">
+                                      NSE
+                                    </span>
+                                    <span className="text-[11.5px] font-medium truncate">
+                                      {inst.symbol}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-[9.5px] font-mono text-[#787b86] shrink-0">
+                                    <span>{inst.startDate.slice(0, 4)}–{inst.endDate.slice(0, 4)}</span>
+                                    <span className="text-[#5d606b]">{formatBytesCompact(inst.totalBytes)}</span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="my-2 border-t border-[#2a2e39]" />
+                  </div>
+                )}
+
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#787b86]">
-                  Index Futures &amp; Derivatives (6.6M • 1m)
+                  Synthetic Futures &amp; Options (Demo)
                 </div>
 
                 {groups.map((grp) => (
@@ -181,6 +299,13 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
+
+            {nseLoading && (
+              <span className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded bg-[#26a69a]/15 border border-[#26a69a]/40 text-[#5eead4] text-[10px] font-mono shrink-0">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>{nseLoading.label} ({nseLoading.done}/{nseLoading.total})</span>
+              </span>
+            )}
           </div>
 
           {/* Desktop Timeframe Strip */}

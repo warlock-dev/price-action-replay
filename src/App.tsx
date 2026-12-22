@@ -56,6 +56,7 @@ export function App() {
 
   const cloud = useCloudSync(configVersion);
   const hydratePersistedDataset = useTradingStore((s) => s.hydratePersistedDataset);
+  const initNseArchive = useTradingStore((s) => s.initNseArchive);
   const missingDatasetMeta = useTradingStore((s) => s.missingDatasetMeta);
   const storageWarning = useTradingStore((s) => s.storageWarning);
   const legacyAlignmentWarning = useTradingStore((s) => s.legacyAlignmentWarning);
@@ -64,8 +65,8 @@ export function App() {
   const setCsvModalOpen = useTradingStore((s) => s.setCsvModalOpen);
 
   useEffect(() => {
-    hydratePersistedDataset();
-  }, [hydratePersistedDataset]);
+    void hydratePersistedDataset().then(() => initNseArchive());
+  }, [hydratePersistedDataset, initNseArchive]);
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-[#131722] text-[#d1d4dc] overflow-hidden">

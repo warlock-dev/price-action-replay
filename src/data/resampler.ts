@@ -9,12 +9,22 @@ export function getAvailableTimeframes(baseTimeframe: Timeframe): Timeframe[] {
   return ALL_TIMEFRAMES.filter((tf) => TIMEFRAME_SECONDS[tf] >= baseSec);
 }
 
+/** NSE regular session open: 09:15 IST = 03:45 UTC = 13,500 seconds after UTC midnight */
+export const NSE_SESSION_OPEN_UTC_SEC = 13500;
+
 /**
  * Computes the aggregated bucket start timestamp (Unix seconds UTC).
- * Intraday buckets align cleanly to Unix epoch multiples; daily aligns to UTC midnight.
+ * Intraday buckets anchor to the session open (default 09:15 IST / 03:45 UTC) so
+ * 30m, 45m, 1H, and 4H candles align cleanly with NSE session candles.
+ * Daily buckets align to UTC midnight (matching both UTC and IST trading dates).
  */
-function getBucketStart(unixSec: number, tfSec: number): number {
-  return Math.floor(unixSec / tfSec) * tfSec;
+export function getBucketStart(
+  unixSec: number,
+  tfSec: number,
+  sessionOpenOffsetSec: number = NSE_SESSION_OPEN_UTC_SEC
+): number {
+  const open = tfSec < 86400 ? sessionOpenOffsetSec : 0;
+  return Math.floor((unixSec - open) / tfSec) * tfSec + open;
 }
 
 /**

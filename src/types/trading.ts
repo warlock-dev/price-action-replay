@@ -3,19 +3,20 @@
 // ============================================================
 
 /** Supported display & resampling timeframes */
-export type Timeframe = '1m' | '5m' | '15m' | '45m' | '1H' | '4H' | '1D';
+export type Timeframe = '1m' | '5m' | '15m' | '30m' | '45m' | '1H' | '4H' | '1D';
 
 export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
   '1m': 60,
   '5m': 300,
   '15m': 900,
+  '30m': 1800,
   '45m': 2700,
   '1H': 3600,
   '4H': 14400,
   '1D': 86400,
 };
 
-export const ALL_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '45m', '1H', '4H', '1D'];
+export const ALL_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '30m', '45m', '1H', '4H', '1D'];
 
 /** Timezone display mode */
 export type TimezoneMode = 'UTC' | 'LOCAL';
@@ -40,7 +41,7 @@ export interface DatasetMeta {
   id: string;
   name: string;
   symbol: string;
-  source: 'demo' | 'csv';
+  source: 'demo' | 'csv' | 'nse';
   baseTimeframe: Timeframe;
   barCount: number;
   startTime: number;
@@ -52,6 +53,10 @@ export interface DatasetMeta {
   lotSize?: number;
   contractType?: ContractType;
   exchange?: 'NSE' | 'BSE' | 'CSV';
+  /** Optional slug for hosted NSE real historical archive chunks */
+  archiveSlug?: string;
+  /** Loaded calendar years when source === 'nse' */
+  loadedYears?: number[];
 }
 
 /** CSV flexible column mapping */

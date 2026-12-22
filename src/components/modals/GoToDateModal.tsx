@@ -4,11 +4,11 @@ import { useTradingStore } from '../../store/useTradingStore';
 import { TIMEFRAME_SECONDS } from '../../types/trading';
 import { formatTimestamp } from '../../utils/format';
 
-function toDateInputValue(unixSec: number): string {
+function toDateInputValue(unixSec: number, timezone: 'UTC' | 'LOCAL'): string {
   const d = new Date(unixSec * 1000);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  const y = timezone === 'UTC' ? d.getUTCFullYear() : d.getFullYear();
+  const m = String((timezone === 'UTC' ? d.getUTCMonth() : d.getMonth()) + 1).padStart(2, '0');
+  const day = String(timezone === 'UTC' ? d.getUTCDate() : d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
@@ -16,53 +16,83 @@ export const GoToDateModal: React.FC = () => {
   const open = useTradingStore((s) => s.goToDateOpen);
   const setOpen = useTradingStore((s) => s.setGoToDateOpen);
   const baseCandles = useTradingStore((s) => s.baseCandles);
-  const baseTimeframe = useTradingStore((s) => s.datasetMeta.baseTimeframe);
+  const datasetMeta = useTradingStore((s) => s.datasetMeta);
+  const nseManifest = useTradingStore((s) => s.nseManifest);
+  const loadNseInstrument = useTradingStore((s) => s.loadNseInstrument);
+  const baseTimeframe = datasetMeta.baseTimeframe;
   const timezone = useTradingStore((s) => s.timezone);
   const startReplayAtTime = useTradingStore((s) => s.startReplayAtTime);
   const enterCutMode = useTradingStore((s) => s.enterCutMode);
 
+  const activeNseInst = useMemo(
+    () =>
+      datasetMeta.source === 'nse' && nseManifest
+        ? nseManifest.instruments.find((i) => i.id === datasetMeta.id) ?? null
+        : null,
+    [datasetMeta.source, datasetMeta.id, nseManifest]
+  );
+
   const bounds = useMemo(() => {
     if (baseCandles.length === 0) return null;
-    const first = baseCandles[0].time;
-    const last = baseCandles[baseCandles.length - 1].time;
+    const first = activeNseInst ? activeNseInst.startTime : baseCandles[0].time;
+    const last = activeNseInst ? activeNseInst.endTime : baseCandles[baseCandles.length - 1].time;
     return {
       first,
       last,
-      minDate: toDateInputValue(first),
-      maxDate: toDateInputValue(last),
+      minDate: toDateInputValue(first, timezone),
+      maxDate: toDateInputValue(last, timezone),
     };
-  }, [baseCandles]);
+  }, [baseCandles, activeNseInst, timezone]);
 
   const [dateStr, setDateStr] = useState('');
   const [timeStr, setTimeStr] = useState('09:15');
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!open || !bounds) return;
     // Default to 1 month before latest bar so jumping immediately shows rich past price action
     const oneMonthAgo = Math.max(bounds.first, bounds.last - 30 * 86400);
-    setDateStr(toDateInputValue(oneMonthAgo));
+    setDateStr(toDateInputValue(oneMonthAgo, timezone));
     setTimeStr('09:15');
-  }, [open, bounds]);
+    setBusy(false);
+  }, [open, bounds, timezone]);
 
   if (!open || !bounds) return null;
 
   const parseSelectedUnix = (dStr: string, tStr: string): number => {
     const [y, m, d] = dStr.split('-').map(Number);
     const [hh = 9, mm = 15] = tStr.split(':').map(Number);
-    const localMs = new Date(y, (m || 1) - 1, d || 1, hh, mm, 0).getTime();
-    return Math.floor(localMs / 1000);
+    const ms =
+      timezone === 'UTC'
+        ? Date.UTC(y, (m || 1) - 1, d || 1, hh, mm, 0)
+        : new Date(y, (m || 1) - 1, d || 1, hh, mm, 0).getTime();
+    return Math.floor(ms / 1000);
+  };
+
+  const ensureYearLoadedAndJump = async (targetTs: number, autoPlay: boolean) => {
+    const clamped = Math.max(bounds.first, Math.min(bounds.last, targetTs));
+    if (activeNseInst) {
+      const targetYear = new Date(clamped * 1000).getUTCFullYear();
+      const loaded = datasetMeta.loadedYears ?? [];
+      if (!loaded.includes(targetYear)) {
+        setBusy(true);
+        const toLoad = [...new Set([...loaded, targetYear])].sort((a, b) => a - b);
+        await loadNseInstrument(activeNseInst.id, toLoad);
+        setBusy(false);
+      }
+    }
+    startReplayAtTime(clamped, autoPlay);
   };
 
   const jumpOffsetDays = (daysBack: number, autoPlay = false) => {
     const target = Math.max(bounds.first, bounds.last - daysBack * 86400);
-    startReplayAtTime(target, autoPlay);
+    void ensureYearLoadedAndJump(target, autoPlay);
   };
 
   const handleJump = (autoPlay: boolean) => {
     if (!dateStr) return;
     const ts = parseSelectedUnix(dateStr, timeStr);
-    const clamped = Math.max(bounds.first, Math.min(bounds.last, ts));
-    startReplayAtTime(clamped, autoPlay);
+    void ensureYearLoadedAndJump(ts, autoPlay);
   };
 
   const quickPresets = [
@@ -71,6 +101,8 @@ export const GoToDateModal: React.FC = () => {
     { label: '-1 Month', days: 30 },
     { label: '-3 Months', days: 90 },
     { label: '-6 Months', days: 180 },
+    { label: '-1 Year', days: 365 },
+    { label: '-3 Years', days: 1095 },
   ];
 
   return (
@@ -148,8 +180,9 @@ export const GoToDateModal: React.FC = () => {
                 </button>
               ))}
               <button
-                onClick={() => startReplayAtTime(bounds.first + 50 * TIMEFRAME_SECONDS[baseTimeframe], false)}
-                className="px-2.5 py-1 rounded bg-[#131722] hover:bg-[#2962ff]/20 border border-[#2a2e39] hover:border-[#2962ff]/60 text-[11px] font-mono text-[#d1d4dc] hover:text-[#93c5fd] transition-colors"
+                disabled={busy}
+                onClick={() => void ensureYearLoadedAndJump(bounds.first + 50 * TIMEFRAME_SECONDS[baseTimeframe], false)}
+                className="px-2.5 py-1 rounded bg-[#131722] hover:bg-[#2962ff]/20 border border-[#2a2e39] hover:border-[#2962ff]/60 text-[11px] font-mono text-[#d1d4dc] hover:text-[#93c5fd] transition-colors disabled:opacity-50"
               >
                 Beginning
               </button>
@@ -170,17 +203,19 @@ export const GoToDateModal: React.FC = () => {
 
             <div className="flex items-center gap-2">
               <button
+                disabled={busy}
                 onClick={() => handleJump(false)}
-                className="px-3 py-1.5 rounded bg-[#2a2e39] hover:bg-[#363c4e] text-[#e2e8f0] text-[11.5px] font-medium transition-colors"
+                className="px-3 py-1.5 rounded bg-[#2a2e39] hover:bg-[#363c4e] text-[#e2e8f0] text-[11.5px] font-medium transition-colors disabled:opacity-50"
               >
-                Jump Here
+                {busy ? 'Loading…' : 'Jump Here'}
               </button>
               <button
+                disabled={busy}
                 onClick={() => handleJump(true)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-[11.5px] font-medium transition-colors"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#2962ff] hover:bg-[#1e53e5] text-white text-[11.5px] font-medium transition-colors disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>Jump & Play</span>
+                <span>{busy ? 'Loading…' : 'Jump & Play'}</span>
               </button>
             </div>
           </div>

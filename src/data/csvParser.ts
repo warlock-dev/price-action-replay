@@ -182,6 +182,7 @@ export function inferBaseTimeframe(candles: Candle[]): Timeframe {
   if (median <= 90) return '1m';
   if (median <= 450) return '5m';
   if (median <= 1200) return '15m';
+  if (median <= 2100) return '30m';
   if (median <= 3000) return '45m';
   if (median <= 5400) return '1H';
   if (median <= 21600) return '4H';

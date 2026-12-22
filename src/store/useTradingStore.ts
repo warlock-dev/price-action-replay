@@ -31,9 +31,16 @@ import {
 import {
   findLastIndexAtOrBefore,
   getAvailableTimeframes,
+  getBucketStart,
   resampleCandles,
   resampleCandlesIncremental,
 } from '../data/resampler';
+import {
+  NseArchiveManifest,
+  fetchNseManifest,
+  fetchNseYearsCandles,
+  findNseInstrumentById,
+} from '../data/nseArchive';
 import {
   closePositionInternal,
   markToMarket,
@@ -176,6 +183,8 @@ export interface TradingStore {
   legacyAlignmentWarning: string | null;
   missingDatasetMeta: DatasetMeta | null;
   storageWarning: string | null;
+  nseManifest: NseArchiveManifest | null;
+  nseLoading: { label: string; done: number; total: number } | null;
 
   // --- Drawing Suite ---
   activeTool: DrawingTool;
@@ -210,6 +219,8 @@ export interface TradingStore {
 
   // --- Actions ---
   hydratePersistedDataset: () => Promise<void>;
+  initNseArchive: () => Promise<void>;
+  loadNseInstrument: (instrumentId: string, years?: number[]) => Promise<void>;
   loadDataset: (meta: DatasetMeta, candles: Candle[]) => Promise<IdbSaveResult>;
   switchDemoInstrument: (instrumentId: string) => void;
   resetToDemoDataset: () => void;
@@ -308,6 +319,8 @@ export const useTradingStore = create<TradingStore>()(
       legacyAlignmentWarning: null,
       missingDatasetMeta: null,
       storageWarning: null,
+      nseManifest: null,
+      nseLoading: null,
 
       activeTool: 'cursor',
       magnetMode: true,
@@ -345,6 +358,54 @@ export const useTradingStore = create<TradingStore>()(
 
       hydratePersistedDataset: async () => {
         const state = get();
+        if (state.datasetMeta.source === 'nse') {
+          set({ hydratingDataset: true });
+          try {
+            const manifest = await fetchNseManifest();
+            set({ nseManifest: manifest });
+            const inst = findNseInstrumentById(manifest, state.datasetMeta.id);
+            if (!inst) {
+              set({ hydratingDataset: false });
+              return;
+            }
+            const defaultYears = inst.years.slice(-2).map((y) => y.year);
+            const years =
+              state.datasetMeta.loadedYears && state.datasetMeta.loadedYears.length > 0
+                ? state.datasetMeta.loadedYears
+                : defaultYears;
+            set({ nseLoading: { label: `Loading ${inst.symbol}`, done: 0, total: years.length } });
+            const candles = await fetchNseYearsCandles(inst.slug, years, (done, total) => {
+              set({ nseLoading: { label: `Loading ${inst.symbol}`, done, total } });
+            });
+            const validTfs = getAvailableTimeframes('1m');
+            const tf = validTfs.includes(state.timeframe) ? state.timeframe : '15m';
+            const replay = restoreReplayForCandles(state.replay, candles);
+            const cutoff = replay.active ? replay.cursorTime : null;
+            set({
+              datasetMeta: {
+                ...state.datasetMeta,
+                barCount: candles.length,
+                startTime: candles[0]?.time ?? inst.startTime,
+                endTime: candles[candles.length - 1]?.time ?? inst.endTime,
+                loadedYears: [...new Set(years)].sort((a, b) => a - b),
+              },
+              baseCandles: candles,
+              timeframe: tf,
+              displayCandles: resampleCandles(candles, '1m', tf, cutoff),
+              replay,
+              hydratingDataset: false,
+              nseLoading: null,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Failed to load NSE archive';
+            set({
+              hydratingDataset: false,
+              nseLoading: null,
+              storageWarning: `Could not load hosted NSE data for "${state.datasetMeta.symbol}": ${msg}. Your drawings and journal are preserved.`,
+            });
+          }
+          return;
+        }
         if (state.datasetMeta.source === 'demo') {
           const { id: mappedId, wasLegacy } = resolveDemoId(state.datasetMeta.id);
           if (wasLegacy) backupLegacyLocalState();
@@ -425,6 +486,200 @@ export const useTradingStore = create<TradingStore>()(
             hydratingDataset: false,
           });
         }
+      },
+
+      initNseArchive: async () => {
+        try {
+          const manifest = await fetchNseManifest();
+          set({ nseManifest: manifest });
+          // Auto-switch ONLY on a pristine first visit with zero saved drawings/trades/orders
+          const s = get();
+          const isPristineDemo =
+            s.datasetMeta.source === 'demo' &&
+            s.datasetMeta.id === initialDemo.meta.id &&
+            s.drawings.length === 0 &&
+            s.positions.length === 0 &&
+            s.orders.length === 0 &&
+            s.closedTrades.length === 0 &&
+            Object.keys(s.datasetWorkspaces).length === 0;
+          if (isPristineDemo && manifest.instruments.length > 0) {
+            await get().loadNseInstrument(manifest.instruments[0].id);
+          }
+        } catch {
+          // Silently fall back to built-in synthetic demo data when archive is unavailable (e.g. offline/tests)
+        }
+      },
+
+      loadNseInstrument: async (instrumentId, requestedYears) => {
+        let manifest = get().nseManifest;
+        if (!manifest) {
+          try {
+            manifest = await fetchNseManifest();
+            set({ nseManifest: manifest });
+          } catch (err) {
+            get().pushToast(
+              err instanceof Error ? err.message : 'Hosted NSE archive unavailable',
+              'danger'
+            );
+            return;
+          }
+        }
+        const inst = findNseInstrumentById(manifest, instrumentId);
+        if (!inst) {
+          get().pushToast(`Unknown NSE instrument: ${instrumentId}`, 'warning');
+          return;
+        }
+
+        const before = get();
+        const isSameActive = before.datasetMeta.id === inst.id;
+        const savedWorkspace = isSameActive ? undefined : before.datasetWorkspaces[inst.id];
+        const existingYears = isSameActive
+          ? before.datasetMeta.loadedYears ?? []
+          : savedWorkspace?.datasetMeta.loadedYears ?? [];
+        const defaultYears = inst.years.slice(-2).map((y) => y.year);
+        const targetYears = [
+          ...new Set(
+            requestedYears && requestedYears.length > 0
+              ? requestedYears
+              : existingYears.length > 0
+                ? existingYears
+                : defaultYears
+          ),
+        ]
+          .filter((yr) => inst.years.some((ym) => ym.year === yr))
+          .sort((a, b) => a - b);
+
+        if (targetYears.length === 0) return;
+
+        set({ nseLoading: { label: `Loading ${inst.symbol}`, done: 0, total: targetYears.length } });
+        let candles: Candle[];
+        try {
+          candles = await fetchNseYearsCandles(inst.slug, targetYears, (done, total) => {
+            set({ nseLoading: { label: `Loading ${inst.symbol}`, done, total } });
+          });
+        } catch (err) {
+          set({ nseLoading: null });
+          get().pushToast(
+            err instanceof Error ? err.message : `Failed to load ${inst.symbol}`,
+            'danger'
+          );
+          return;
+        }
+
+        const state = get();
+        const meta: DatasetMeta = {
+          id: inst.id,
+          name: inst.name,
+          symbol: inst.symbol,
+          source: 'nse',
+          baseTimeframe: '1m',
+          barCount: candles.length,
+          startTime: candles[0].time,
+          endTime: candles[candles.length - 1].time,
+          tickSize: inst.tickSize,
+          pricePrecision: inst.pricePrecision,
+          currency: 'INR',
+          lotSize: inst.lotSize,
+          contractType: 'spot',
+          exchange: 'NSE',
+          archiveSlug: inst.slug,
+          loadedYears: targetYears,
+        };
+
+        // Expanding/updating years on the SAME active instrument preserves live workspace & undo stacks
+        if (state.datasetMeta.id === inst.id) {
+          const available = getAvailableTimeframes('1m');
+          const tf = available.includes(state.timeframe) ? state.timeframe : '15m';
+          const replay = restoreReplayForCandles(state.replay, candles);
+          const cutoff = replay.active ? replay.cursorTime : null;
+          set({
+            datasetMeta: meta,
+            baseCandles: candles,
+            displayCandles: resampleCandles(candles, '1m', tf, cutoff),
+            replay,
+            nseLoading: null,
+            storageWarning: null,
+            missingDatasetMeta: null,
+          });
+          get().pushToast(
+            `${inst.symbol}: ${targetYears[0]}–${targetYears[targetYears.length - 1]} (${candles.length.toLocaleString()} 1m bars)`,
+            'success'
+          );
+          return;
+        }
+
+        // Switching to a different NSE instrument: preserve outgoing workspace & restore target workspace
+        replayUndoStack = [];
+        drawingPast = [];
+        drawingFuture = [];
+
+        const nextWorkspaces: Record<string, DatasetWorkspace> = {
+          ...state.datasetWorkspaces,
+          [state.datasetMeta.id]: captureWorkspace(state),
+        };
+        const saved = nextWorkspaces[inst.id];
+        const available = getAvailableTimeframes('1m');
+        const tf =
+          saved && available.includes(saved.timeframe)
+            ? saved.timeframe
+            : available.includes(state.timeframe)
+              ? state.timeframe
+              : '15m';
+        const replay = restoreReplayForCandles(saved?.replay, candles);
+        const cutoff = replay.active ? replay.cursorTime : null;
+        const display = resampleCandles(candles, '1m', tf, cutoff);
+        const startBal = state.account.startingBalance;
+        const baseAccount: AccountState = saved
+          ? { ...saved.account, currency: 'INR' }
+          : {
+              ...state.account,
+              currency: 'INR',
+              balance: startBal,
+              equity: startBal,
+              unrealizedPnL: 0,
+              realizedPnL: 0,
+            };
+        const marked = markToMarket(
+          baseAccount,
+          saved ? saved.positions : [],
+          candles[replay.cursorIndex]?.close ?? candles[candles.length - 1].close
+        );
+
+        set((s) => ({
+          datasetMeta: meta,
+          baseCandles: candles,
+          displayCandles: display,
+          timeframe: tf,
+          datasetWorkspaces: nextWorkspaces,
+          missingDatasetMeta: null,
+          storageWarning: null,
+          nseLoading: null,
+          drawings: saved ? saved.drawings : [],
+          selectedDrawingId: null,
+          canUndoDrawing: false,
+          canRedoDrawing: false,
+          replay,
+          account: marked.account,
+          positions: marked.positions,
+          orders: saved ? saved.orders : [],
+          closedTrades: saved ? saved.closedTrades : [],
+          equityCurve:
+            saved && saved.equityCurve.length > 0
+              ? saved.equityCurve
+              : [
+                  {
+                    time: candles[0].time,
+                    balance: startBal,
+                    equity: startBal,
+                    drawdownPct: 0,
+                  },
+                ],
+          resetChartToken: s.resetChartToken + 1,
+        }));
+        get().pushToast(
+          `Loaded ${inst.symbol} (${targetYears[0]}–${targetYears[targetYears.length - 1]} • ${candles.length.toLocaleString()} real 1m bars)`,
+          'success'
+        );
       },
 
       loadDataset: async (meta, candles) => {
@@ -856,12 +1111,12 @@ export const useTradingStore = create<TradingStore>()(
           let tfCompleted = 0;
           let probe = curIdx;
           while (probe < maxIdx && tfCompleted < steps) {
-            const curBucket = Math.floor(state.baseCandles[probe].time / tfSec);
+            const curBucket = getBucketStart(state.baseCandles[probe].time, tfSec);
             probe += 1;
-            const nextBucket = Math.floor(state.baseCandles[probe].time / tfSec);
+            const nextBucket = getBucketStart(state.baseCandles[probe].time, tfSec);
             if (nextBucket !== curBucket) {
               // Advance through this newly started candle until its last sub-bar or next bucket
-              while (probe + 1 <= maxIdx && Math.floor(state.baseCandles[probe + 1].time / tfSec) === nextBucket) {
+              while (probe + 1 <= maxIdx && getBucketStart(state.baseCandles[probe + 1].time, tfSec) === nextBucket) {
                 probe += 1;
               }
               tfCompleted += 1;
