@@ -374,4 +374,115 @@ describe('replay & accounting bug regressions + stress invariants', () => {
       expect(after.account.equity).toBeCloseTo(after.account.balance + marked.account.unrealizedPnL, 4);
     }
   });
+
+  it('NEVER wipes earlier drills from balance or Trade History when a new drill lands on an earlier year', async () => {
+    const { useTradingStore } = await import('./../store/useTradingStore');
+    const makeDay = (y: number, m: number, d: number, px: number): Candle[] => {
+      const start = Math.floor(Date.UTC(y, m - 1, d, 3, 45) / 1000);
+      return Array.from({ length: 120 }, (_, i) => ({
+        time: start + i * 60,
+        open: px + i * 0.5,
+        high: px + i * 0.5 + 10,
+        low: px + i * 0.5 - 5,
+        close: px + i * 0.5 + 2,
+        volume: 0,
+      }));
+    };
+    const candles = [
+      ...makeDay(2017, 3, 27, 10500),
+      ...makeDay(2019, 1, 30, 10700),
+      ...makeDay(2022, 1, 11, 18000),
+    ];
+    await useTradingStore.getState().loadDataset(
+      {
+        id: 'csv_multi_drill_years',
+        name: 'Multi Year Test',
+        symbol: 'NIFTY 50',
+        source: 'csv',
+        baseTimeframe: '1m',
+        barCount: candles.length,
+        startTime: candles[0].time,
+        endTime: candles[candles.length - 1].time,
+        tickSize: 0.05,
+        pricePrecision: 2,
+        currency: 'INR',
+        lotSize: 75,
+        exchange: 'CSV',
+      },
+      candles
+    );
+
+    // Simulate Drill #1 in 2022 (index ~260) — win a trade
+    useTradingStore.getState().startReplayAtIndex(260, false);
+    const p1 = candles[260].close;
+    useTradingStore.getState().placeOrder({
+      side: 'buy',
+      type: 'market',
+      quantity: 75,
+      stopLoss: p1 - 50,
+      takeProfit: p1 + 100,
+    });
+    useTradingStore.getState().stepForward(20);
+    const pos1 = useTradingStore.getState().positions[0];
+    useTradingStore.getState().closePosition(pos1.id);
+    const balAfterDrill1 = useTradingStore.getState().account.balance;
+    const trd1 = useTradingStore.getState().closedTrades[0];
+    expect(useTradingStore.getState().closedTrades).toHaveLength(1);
+
+    // Now simulate starting Drill #2 on an EARLIER year (2017, index 20) — like the user screenshot!
+    // Must use a separate drill baseline (NOT rewind 2022's already-completed trade!)
+    useTradingStore.setState({
+      activeDrill: {
+        id: 'drill_2017',
+        number: 2,
+        active: true,
+        datasetId: 'csv_multi_drill_years',
+        symbol: 'NIFTY 50',
+        mode: 'intraday',
+        blindMode: false,
+        revealed: true,
+        startTime: candles[20].time,
+        startIndex: 20,
+        dayKey: '2017-03-27',
+        startBalance: balAfterDrill1,
+        setupTag: null,
+        note: '',
+        entrySide: null,
+        entryPrice: null,
+        entryQty: 0,
+        mfePoints: 0,
+        maePoints: 0,
+        tradeIds: [],
+        debriefOpen: false,
+        outcome: null,
+        netPnL: 0,
+        rMultiple: null,
+        barsPlayed: 0,
+      },
+    });
+    // Jump inside Drill #2 to 2017 (earlier than 2022!)
+    useTradingStore.getState().startReplayAtIndex(20, false);
+
+    // Drill #1's completed trade and balance MUST STILL BE 100% INTACT!
+    expect(useTradingStore.getState().closedTrades.map((t) => t.id)).toEqual([trd1.id]);
+    expect(useTradingStore.getState().account.balance).toBeCloseTo(balAfterDrill1, 4);
+
+    // Take a trade inside Drill #2 at bar 20, step forward to bar 30, then rewind to bar 15
+    const p2 = candles[20].close;
+    useTradingStore.getState().placeOrder({
+      side: 'buy',
+      type: 'market',
+      quantity: 75,
+      stopLoss: p2 - 50,
+      takeProfit: p2 + 100,
+    });
+    expect(useTradingStore.getState().positions).toHaveLength(1);
+    useTradingStore.getState().stepForward(10);
+    useTradingStore.getState().startReplayAtIndex(15, false);
+
+    // Drill #2's trade must vanish on rewind to bar 15, WHILE Drill #1 (2022) stays untouched!
+    expect(useTradingStore.getState().positions).toHaveLength(0);
+    expect(useTradingStore.getState().closedTrades.map((t) => t.id)).toEqual([trd1.id]);
+    expect(useTradingStore.getState().account.balance).toBeCloseTo(balAfterDrill1, 4);
+  });
 });

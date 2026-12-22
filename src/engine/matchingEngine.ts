@@ -178,6 +178,7 @@ export interface ExecutionResult {
 export interface TradeTag {
   datasetId?: string;
   symbol?: string;
+  drillId?: string;
 }
 
 /**
@@ -218,6 +219,7 @@ export function closePositionInternal(
     positionId: position.id,
     ...(tag?.datasetId ? { datasetId: tag.datasetId } : {}),
     ...(tag?.symbol ? { symbol: tag.symbol } : {}),
+    ...(position.drillId || tag?.drillId ? { drillId: position.drillId ?? tag?.drillId } : {}),
     side: position.side,
     entryTime: position.entryTime,
     exitTime,
@@ -329,6 +331,7 @@ export function processBarExecution(
       unrealizedPnL: computeUnrealizedPnL(order.side, fillPrice, bar.close, order.quantity),
       realizedPnL: -commission,
       entryCommission: commission,
+      ...(order.drillId || tag?.drillId ? { drillId: order.drillId ?? tag?.drillId } : {}),
       note: order.note,
     };
     positions.push(newPos);
@@ -447,7 +450,8 @@ export function openMarketPosition(
   account: AccountState,
   positions: Position[],
   orders: Order[],
-  equityCurve: EquityPoint[]
+  equityCurve: EquityPoint[],
+  drillId?: string
 ): {
   account: AccountState;
   positions: Position[];
@@ -471,6 +475,7 @@ export function openMarketPosition(
     unrealizedPnL: computeUnrealizedPnL(side, fillPrice, currentPrice, quantity),
     realizedPnL: -commission,
     entryCommission: commission,
+    ...(drillId ? { drillId } : {}),
     note,
   };
 
@@ -487,6 +492,7 @@ export function openMarketPosition(
     createdAtTime: barTime,
     filledAtTime: barTime,
     filledPrice: fillPrice,
+    ...(drillId ? { drillId } : {}),
   };
 
   const nextBalance = account.balance - commission;

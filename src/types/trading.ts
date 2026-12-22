@@ -227,6 +227,7 @@ export interface Order {
   createdAtTime: number;    // Replay bar timestamp when submitted
   filledAtTime?: number;
   filledPrice?: number;
+  drillId?: string;
 }
 
 export interface Position {
@@ -243,6 +244,7 @@ export interface Position {
   realizedPnL: number;      // Accumulated from partial closes
   /** Entry commission actually charged when opened (for exact pro-rated ClosedTrade.netPnL) */
   entryCommission?: number;
+  drillId?: string;
   note?: string;
 }
 
@@ -259,6 +261,7 @@ export interface ClosedTrade {
   positionId: string;
   datasetId?: string;
   symbol?: string;
+  drillId?: string;
   side: OrderSide;
   entryTime: number;
   exitTime: number;

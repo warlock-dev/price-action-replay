@@ -178,7 +178,9 @@ let drawingPast: DrawingObject[][] = [];
 let drawingFuture: DrawingObject[][] = [];
 let replayUndoStack: ReplaySnapshot[] = [];
 
-// Per-dataset timestamped ledger checkpoints captured ONLY on trade events (tiny memory, exact unlimited rewind!)
+// Per-timeline timestamped ledger checkpoints captured ONLY on trade events.
+// Scoped by `datasetId::drillId` (or `datasetId::replay`) so jumping randomly across
+// historical years in Random Drill Mode NEVER wipes completed trades from earlier drills!
 interface LedgerCheckpoint {
   time: number;
   account: AccountState;
@@ -187,7 +189,12 @@ interface LedgerCheckpoint {
   closedTrades: ClosedTrade[];
   equityCurve: EquityPoint[];
 }
-const ledgerCheckpointsByDataset = new Map<string, LedgerCheckpoint[]>();
+const ledgerCheckpointsByTimeline = new Map<string, LedgerCheckpoint[]>();
+const timelineBaselineByKey = new Map<string, ReturnType<typeof cloneLedger>>();
+
+function getTimelineKey(datasetId: string, activeDrillId: string | undefined): string {
+  return `${datasetId}::${activeDrillId ?? 'replay'}`;
+}
 
 function cloneLedger(state: {
   account: AccountState;
@@ -205,8 +212,21 @@ function cloneLedger(state: {
   };
 }
 
+function setTimelineBaseline(
+  timelineKey: string,
+  ledger: {
+    account: AccountState;
+    positions: Position[];
+    orders: Order[];
+    closedTrades: ClosedTrade[];
+    equityCurve: EquityPoint[];
+  }
+) {
+  timelineBaselineByKey.set(timelineKey, cloneLedger(ledger));
+}
+
 function recordLedgerCheckpoint(
-  datasetId: string,
+  timelineKey: string,
   time: number,
   ledger: {
     account: AccountState;
@@ -217,29 +237,36 @@ function recordLedgerCheckpoint(
   },
   pruneFutureAfter = false
 ) {
-  let list = ledgerCheckpointsByDataset.get(datasetId) ?? [];
+  let list = ledgerCheckpointsByTimeline.get(timelineKey) ?? [];
   if (pruneFutureAfter) {
     list = list.filter((cp) => cp.time < time);
   } else {
-    // Replace existing checkpoint at the exact same timestamp
     list = list.filter((cp) => cp.time !== time);
   }
   list.push({ time, ...cloneLedger(ledger) });
   if (list.length > 500) list = list.slice(-500);
   list.sort((a, b) => a.time - b.time);
-  ledgerCheckpointsByDataset.set(datasetId, list);
+  ledgerCheckpointsByTimeline.set(timelineKey, list);
 }
 
 function clearDatasetCheckpoints(datasetId: string) {
-  ledgerCheckpointsByDataset.delete(datasetId);
+  const prefix = `${datasetId}::`;
+  for (const key of Array.from(ledgerCheckpointsByTimeline.keys())) {
+    if (key.startsWith(prefix)) ledgerCheckpointsByTimeline.delete(key);
+  }
+  for (const key of Array.from(timelineBaselineByKey.keys())) {
+    if (key.startsWith(prefix)) timelineBaselineByKey.delete(key);
+  }
 }
 
 /**
- * Strictly rewinds the paper-trading ledger to `cutoffTime` so NO position, order,
- * closed trade, or equity point from the future can EVER survive a rewind/scrub.
+ * Strictly rewinds the CURRENT session/drill's ledger to `cutoffTime` so NO position,
+ * order, closed trade, or equity point from the future of THIS session can survive a rewind,
+ * while NEVER wiping completed trades from previous drills on other historical years!
  */
 function rewindLedgerToTime(
   datasetId: string,
+  activeDrillId: string | undefined,
   state: {
     account: AccountState;
     positions: Position[];
@@ -249,9 +276,14 @@ function rewindLedgerToTime(
   },
   cutoffTime: number,
   barClose: number,
-  firstBarTime: number
+  firstBarTime: number,
+  drillStartBalance?: number
 ) {
-  const cps = ledgerCheckpointsByDataset.get(datasetId) ?? [];
+  const timelineKey = getTimelineKey(datasetId, activeDrillId);
+  const cps = ledgerCheckpointsByTimeline.get(timelineKey) ?? [];
+  const baseline = timelineBaselineByKey.get(timelineKey);
+  const isCurrentTimeline = (itemDrillId?: string) => itemDrillId === activeDrillId;
+
   let chosen: LedgerCheckpoint | null = null;
   for (let i = cps.length - 1; i >= 0; i--) {
     if (cps[i].time <= cutoffTime) {
@@ -263,53 +295,75 @@ function rewindLedgerToTime(
   let base: ReturnType<typeof cloneLedger>;
   if (chosen) {
     base = cloneLedger(chosen);
-  } else if (
-    cps.length > 0 &&
-    cutoffTime < cps[0].time
-  ) {
-    // Strictly before the very first trade event recorded in this session
-    const bal = state.account.startingBalance;
+  } else if (baseline) {
+    // Rewound before the first trade of THIS drill/session — restore this drill's exact entry baseline
+    // so previous completed drills & balance remain 100% intact!
+    base = cloneLedger(baseline);
+  } else if (activeDrillId !== undefined) {
+    // Safety net when entering a new drill on an earlier year without an explicit baseline:
+    // keep ALL completed trades from previous drills & preserve the drill's starting balance!
+    const preservedClosed = state.closedTrades.filter((t) => !isCurrentTimeline(t.drillId));
+    const preservedOrders = state.orders.filter((o) => !isCurrentTimeline(o.drillId));
+    const preservedPositions = state.positions.filter((p) => !isCurrentTimeline(p.drillId));
+    const closedSum = preservedClosed.reduce((sum, t) => sum + t.netPnL, 0);
+    const bal =
+      drillStartBalance !== undefined
+        ? drillStartBalance
+        : state.account.startingBalance + closedSum;
     base = {
       account: {
         ...state.account,
         balance: bal,
         equity: bal,
         unrealizedPnL: 0,
-        realizedPnL: 0,
+        realizedPnL: bal - state.account.startingBalance,
       },
-      positions: [],
-      orders: [],
-      closedTrades: [],
-      equityCurve: [{ time: Math.min(firstBarTime, cutoffTime), balance: bal, equity: bal, drawdownPct: 0 }],
+      positions: preservedPositions,
+      orders: preservedOrders,
+      closedTrades: preservedClosed,
+      equityCurve: state.equityCurve.length > 0
+        ? state.equityCurve
+        : [{ time: Math.min(firstBarTime, cutoffTime), balance: bal, equity: bal, drawdownPct: 0 }],
     };
   } else {
-    // Safety net (e.g., after page reload when checkpoints are empty):
-    // strip any state strictly after `cutoffTime` and restore clean balance if everything was in the future.
-    const positions = state.positions.filter((p) => p.entryTime <= cutoffTime);
-    const orders = state.orders
-      .filter((o) => o.createdAtTime <= cutoffTime)
+    // Normal replay mode: preserve any completed drill trades from other random years,
+    // while strictly stripping non-drill trades dated strictly after `cutoffTime`!
+    const preservedPositions = state.positions.filter(
+      (p) => (p.drillId !== undefined) || p.entryTime <= cutoffTime
+    );
+    const preservedOrders = state.orders
+      .filter((o) => (o.drillId !== undefined) || o.createdAtTime <= cutoffTime)
       .map((o) =>
-        o.filledAtTime !== undefined && o.filledAtTime > cutoffTime
+        o.drillId === undefined && o.filledAtTime !== undefined && o.filledAtTime > cutoffTime
           ? { ...o, status: 'pending' as const, filledAtTime: undefined, filledPrice: undefined }
           : o
       );
-    const closedTrades = state.closedTrades.filter(
-      (t) => t.entryTime <= cutoffTime && t.exitTime <= cutoffTime
+    const preservedClosed = state.closedTrades.filter(
+      (t) => (t.drillId !== undefined) || (t.entryTime <= cutoffTime && t.exitTime <= cutoffTime)
     );
+    const closedSum = preservedClosed.reduce((sum, t) => sum + t.netPnL, 0);
+    const openFees = preservedPositions.reduce(
+      (sum, p) => sum + (p.entryCommission ?? state.account.commissionPerOrder),
+      0
+    );
+    const hadAnyFutureRemoved =
+      preservedClosed.length !== state.closedTrades.length ||
+      preservedPositions.length !== state.positions.length;
+    const bal = hadAnyFutureRemoved
+      ? state.account.startingBalance + closedSum - openFees
+      : state.account.balance;
     const equityCurve = state.equityCurve.filter((pt) => pt.time <= cutoffTime);
-    const nothingSurvived = positions.length === 0 && closedTrades.length === 0;
-    const bal = nothingSurvived ? state.account.startingBalance : state.account.balance;
     base = {
       account: {
         ...state.account,
         balance: bal,
         equity: bal,
         unrealizedPnL: 0,
-        realizedPnL: nothingSurvived ? 0 : state.account.realizedPnL,
+        realizedPnL: bal - state.account.startingBalance,
       },
-      positions,
-      orders,
-      closedTrades,
+      positions: preservedPositions,
+      orders: preservedOrders,
+      closedTrades: preservedClosed,
       equityCurve:
         equityCurve.length > 0
           ? equityCurve
@@ -317,19 +371,25 @@ function rewindLedgerToTime(
     };
   }
 
-  // Final hard invariant guard: NEVER allow any item dated strictly after cutoffTime
-  const safePositions = base.positions.filter((p) => p.entryTime <= cutoffTime);
+  // Final hard invariant guard for the CURRENT session/drill ONLY:
+  // NEVER allow any item created inside THIS session/drill strictly after `cutoffTime`
+  const safePositions = base.positions.filter(
+    (p) => !isCurrentTimeline(p.drillId) || p.entryTime <= cutoffTime
+  );
   const safeOrders = base.orders
-    .filter((o) => o.createdAtTime <= cutoffTime)
+    .filter((o) => !isCurrentTimeline(o.drillId) || o.createdAtTime <= cutoffTime)
     .map((o) =>
-      o.filledAtTime !== undefined && o.filledAtTime > cutoffTime
+      isCurrentTimeline(o.drillId) && o.filledAtTime !== undefined && o.filledAtTime > cutoffTime
         ? { ...o, status: 'pending' as const, filledAtTime: undefined, filledPrice: undefined }
         : o
     );
   const safeClosed = base.closedTrades.filter(
-    (t) => t.entryTime <= cutoffTime && t.exitTime <= cutoffTime
+    (t) => !isCurrentTimeline(t.drillId) || (t.entryTime <= cutoffTime && t.exitTime <= cutoffTime)
   );
-  const safeCurve = base.equityCurve.filter((pt) => pt.time <= cutoffTime);
+  const safeCurve =
+    activeDrillId !== undefined
+      ? base.equityCurve
+      : base.equityCurve.filter((pt) => pt.time <= cutoffTime);
   const marked = markToMarket(base.account, safePositions, barClose);
 
   return {
@@ -1250,13 +1310,18 @@ export const useTradingStore = create<TradingStore>()(
           equityCurve: EquityPoint[];
         };
 
+        const currentDrillId = state.activeDrill?.active ? state.activeDrill.id : undefined;
+        const timelineKey = getTimelineKey(state.datasetMeta.id, currentDrillId);
+
         if (isBackward) {
           nextLedger = rewindLedgerToTime(
             state.datasetMeta.id,
+            currentDrillId,
             state,
             cutoff,
             state.baseCandles[idx].close,
-            state.baseCandles[0].time
+            state.baseCandles[0].time,
+            state.activeDrill?.active ? state.activeDrill.startBalance : undefined
           );
         } else if (idx > state.replay.cursorIndex && state.replay.active) {
           // Jumping forward: run stops, targets, and pending orders across every skipped candle
@@ -1276,7 +1341,7 @@ export const useTradingStore = create<TradingStore>()(
               orders,
               closedTrades,
               equityCurve,
-              { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+              { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol, drillId: currentDrillId }
             );
             account = res.account;
             positions = res.positions;
@@ -1284,7 +1349,7 @@ export const useTradingStore = create<TradingStore>()(
             closedTrades = res.closedTrades;
             equityCurve = res.equityCurve;
             if (positions.length !== prevPosCount || closedTrades.length !== prevTrdCount) {
-              recordLedgerCheckpoint(state.datasetMeta.id, state.baseCandles[i].time, {
+              recordLedgerCheckpoint(timelineKey, state.baseCandles[i].time, {
                 account,
                 positions,
                 orders,
@@ -1459,6 +1524,7 @@ export const useTradingStore = create<TradingStore>()(
           const nextBar = state.baseCandles[curIdx];
           const prevPosLen = positions.length;
           const prevTrdLen = closedTrades.length;
+          const curDrillId = state.activeDrill?.active ? state.activeDrill.id : undefined;
           const res = processBarExecution(
             nextBar,
             account,
@@ -1466,7 +1532,7 @@ export const useTradingStore = create<TradingStore>()(
             orders,
             closedTrades,
             equityCurve,
-            { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+            { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol, drillId: curDrillId }
           );
           account = res.account;
           positions = res.positions;
@@ -1474,13 +1540,17 @@ export const useTradingStore = create<TradingStore>()(
           closedTrades = res.closedTrades;
           equityCurve = res.equityCurve;
           if (positions.length !== prevPosLen || closedTrades.length !== prevTrdLen) {
-            recordLedgerCheckpoint(state.datasetMeta.id, nextBar.time, {
-              account,
-              positions,
-              orders,
-              closedTrades,
-              equityCurve,
-            });
+            recordLedgerCheckpoint(
+              getTimelineKey(state.datasetMeta.id, curDrillId),
+              nextBar.time,
+              {
+                account,
+                positions,
+                orders,
+                closedTrades,
+                equityCurve,
+              }
+            );
           }
 
           if (nextDrill && nextDrill.active && !nextDrill.debriefOpen) {
@@ -1629,6 +1699,7 @@ export const useTradingStore = create<TradingStore>()(
       stepBackward: () => {
         const state = get();
         if (!state.replay.active) return;
+        const curDrillId = state.activeDrill?.active ? state.activeDrill.id : undefined;
         const prev = replayUndoStack.pop();
         if (prev) {
           const display = resampleCandles(
@@ -1640,10 +1711,12 @@ export const useTradingStore = create<TradingStore>()(
           const cutoff = prev.cursorTime ?? state.baseCandles[prev.cursorIndex]?.time ?? 0;
           const safe = rewindLedgerToTime(
             state.datasetMeta.id,
+            curDrillId,
             prev,
             cutoff,
             state.baseCandles[prev.cursorIndex]?.close ?? 0,
-            state.baseCandles[0]?.time ?? cutoff
+            state.baseCandles[0]?.time ?? cutoff,
+            state.activeDrill?.active ? state.activeDrill.startBalance : undefined
           );
           set({
             displayCandles: display,
@@ -1670,10 +1743,12 @@ export const useTradingStore = create<TradingStore>()(
           );
           const rewound = rewindLedgerToTime(
             state.datasetMeta.id,
+            curDrillId,
             state,
             cutoff,
             state.baseCandles[prevIdx].close,
-            state.baseCandles[0].time
+            state.baseCandles[0].time,
+            state.activeDrill?.active ? state.activeDrill.startBalance : undefined
           );
           set({
             displayCandles: display,
@@ -1780,6 +1855,8 @@ export const useTradingStore = create<TradingStore>()(
           return;
         }
         const qty = Math.max(1, Math.round(quantity));
+        const curDrillId = state.activeDrill?.active ? state.activeDrill.id : undefined;
+        const timelineKey = getTimelineKey(state.datasetMeta.id, curDrillId);
 
         if (type === 'market') {
           const res = openMarketPosition(
@@ -1793,10 +1870,11 @@ export const useTradingStore = create<TradingStore>()(
             state.account,
             state.positions,
             state.orders,
-            state.equityCurve
+            state.equityCurve,
+            curDrillId
           );
           recordLedgerCheckpoint(
-            state.datasetMeta.id,
+            timelineKey,
             activeBar.time,
             {
               account: res.account,
@@ -1843,10 +1921,11 @@ export const useTradingStore = create<TradingStore>()(
           takeProfit,
           note,
           createdAtTime: activeBar.time,
+          ...(curDrillId ? { drillId: curDrillId } : {}),
         };
         const nextOrders = [newOrder, ...state.orders];
         recordLedgerCheckpoint(
-          state.datasetMeta.id,
+          timelineKey,
           activeBar.time,
           {
             account: state.account,
@@ -1876,8 +1955,9 @@ export const useTradingStore = create<TradingStore>()(
           o.id === orderId ? { ...o, status: 'cancelled' as const } : o
         );
         if (bar) {
+          const curDrillId = state.activeDrill?.active ? state.activeDrill.id : undefined;
           recordLedgerCheckpoint(
-            state.datasetMeta.id,
+            getTimelineKey(state.datasetMeta.id, curDrillId),
             bar.time,
             {
               account: state.account,
@@ -1961,7 +2041,11 @@ export const useTradingStore = create<TradingStore>()(
           state.account,
           state.closedTrades,
           state.equityCurve,
-          { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+          {
+            datasetId: state.datasetMeta.id,
+            symbol: state.datasetMeta.symbol,
+            drillId: pos.drillId ?? (state.activeDrill?.active ? state.activeDrill.id : undefined),
+          }
         );
         const nextPositions = res.updatedPosition
           ? state.positions.map((p) => (p.id === positionId ? res.updatedPosition! : p))
@@ -1969,7 +2053,7 @@ export const useTradingStore = create<TradingStore>()(
         const marked = markToMarket(res.account, nextPositions, bar.close);
         const nextCurve = updateLastEquityPoint(res.equityCurve, bar.time, marked.account);
         recordLedgerCheckpoint(
-          state.datasetMeta.id,
+          getTimelineKey(state.datasetMeta.id, state.activeDrill?.active ? state.activeDrill.id : undefined),
           bar.time,
           {
             account: marked.account,
@@ -2024,13 +2108,17 @@ export const useTradingStore = create<TradingStore>()(
           state.account,
           state.closedTrades,
           state.equityCurve,
-          { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+          {
+            datasetId: state.datasetMeta.id,
+            symbol: state.datasetMeta.symbol,
+            drillId: pos.drillId ?? (state.activeDrill?.active ? state.activeDrill.id : undefined),
+          }
         );
         const nextPositions = state.positions.filter((p) => p.id !== positionId);
         const marked = markToMarket(res.account, nextPositions, bar.close);
         const nextCurve = updateLastEquityPoint(res.equityCurve, bar.time, marked.account);
         recordLedgerCheckpoint(
-          state.datasetMeta.id,
+          getTimelineKey(state.datasetMeta.id, state.activeDrill?.active ? state.activeDrill.id : undefined),
           bar.time,
           {
             account: marked.account,
@@ -2088,7 +2176,11 @@ export const useTradingStore = create<TradingStore>()(
             account,
             closedTrades,
             equityCurve,
-            { datasetId: state.datasetMeta.id, symbol: state.datasetMeta.symbol }
+            {
+              datasetId: state.datasetMeta.id,
+              symbol: state.datasetMeta.symbol,
+              drillId: pos.drillId ?? (state.activeDrill?.active ? state.activeDrill.id : undefined),
+            }
           );
           account = res.account;
           closedTrades = res.closedTrades;
@@ -2097,7 +2189,7 @@ export const useTradingStore = create<TradingStore>()(
         const marked = markToMarket(account, [], bar.close);
         const nextCurve = updateLastEquityPoint(equityCurve, bar.time, marked.account);
         recordLedgerCheckpoint(
-          state.datasetMeta.id,
+          getTimelineKey(state.datasetMeta.id, state.activeDrill?.active ? state.activeDrill.id : undefined),
           bar.time,
           {
             account: marked.account,
@@ -2303,6 +2395,15 @@ export const useTradingStore = create<TradingStore>()(
           afterLoad.timeframe,
           bar.time
         );
+
+        // Save exact pre-drill baseline so rewinding inside THIS drill NEVER touches earlier drills!
+        setTimelineBaseline(getTimelineKey(afterLoad.datasetMeta.id, nextDrill.id), {
+          account: afterLoad.account,
+          positions: afterLoad.positions,
+          orders: afterLoad.orders,
+          closedTrades: afterLoad.closedTrades,
+          equityCurve: afterLoad.equityCurve,
+        });
 
         set((s) => ({
           drillMode: mode,

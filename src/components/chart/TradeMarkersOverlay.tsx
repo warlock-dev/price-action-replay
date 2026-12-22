@@ -77,6 +77,7 @@ export const TradeMarkersOverlay: React.FC<TradeMarkersOverlayProps> = ({
   const precision = useTradingStore((s) => s.datasetMeta.pricePrecision);
   const reviewTradeOverlay = useTradingStore((s) => s.reviewTradeOverlay);
   const chartTradesSinceTime = useTradingStore((s) => s.chartTradesSinceTime);
+  const activeDrillId = useTradingStore((s) => (s.activeDrill?.active ? s.activeDrill.id : undefined));
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -129,6 +130,7 @@ export const TradeMarkersOverlay: React.FC<TradeMarkersOverlayProps> = ({
       // 2. Open positions up to cursorTime
       for (const pos of positions) {
         if (pos.entryTime > cursorTime) continue;
+        if (activeDrillId !== undefined && pos.drillId !== activeDrillId) continue;
         if (chartTradesSinceTime !== null && pos.entryTime < chartTradesSinceTime) continue;
         items.push({
           side: pos.side,
@@ -148,6 +150,7 @@ export const TradeMarkersOverlay: React.FC<TradeMarkersOverlayProps> = ({
       for (const t of closedTrades) {
         if (closedShown >= 40) break;
         if (t.entryTime > cursorTime || t.exitTime > cursorTime) continue;
+        if (activeDrillId !== undefined && t.drillId !== activeDrillId) continue;
         if (chartTradesSinceTime !== null && t.entryTime < chartTradesSinceTime) continue;
         if (reviewTradeOverlay && Math.abs(t.entryTime - reviewTradeOverlay.entryTime) < 60 && Math.abs(t.entryPrice - reviewTradeOverlay.entryPrice) < 0.01) {
           continue;
@@ -296,6 +299,7 @@ export const TradeMarkersOverlay: React.FC<TradeMarkersOverlayProps> = ({
     precision,
     reviewTradeOverlay,
     chartTradesSinceTime,
+    activeDrillId,
   ]);
 
   return (
